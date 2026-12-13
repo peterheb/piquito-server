@@ -1,7 +1,7 @@
 use clap::Parser;
 use pktito_server::api::{self, Server};
 use pktito_server::engine::{Config, Engine, IDLE};
-use pktito_server::ffi::{self, Asr, Model};
+use pktito_server::ffi::{self, Asr, Device, Model};
 use pktito_server::ffmpeg::Ffmpeg;
 use pktito_server::serve;
 use std::io::IsTerminal;
@@ -14,7 +14,9 @@ use tracing_subscriber::EnvFilter;
 const HELP: &str = "\
 usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
 
-  -m, --model FILE.pkf    model to serve (repeatable); the first is the default
+  -m, --model FILE.pkf    a recognizer's model to serve (repeatable), such as
+                          cohere-transcribe-2.0-nano.pkf; the first is the
+                          default
   -t, --threads N         threads (default: one per core)
   -w, --workers N         workers, the threads dealt among them (default: one
                           per 4 threads); a worker hears one chunk at a time
@@ -23,11 +25,17 @@ usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
       --max-upload-mb MB  largest upload (256)
       --max-hours H       longest recording (4)
       --max-requests N    requests at once (16); more get 503
-      --fast              up to 7% faster; transcripts may differ slightly
+      --gpu               every model's encoder on a GPU, through Vulkan (Linux),
+                          or the server does not start; without it, the CPU
+      --fast              Parakeet on the CPU up to 7% faster; transcripts may
+                          differ slightly (not with --gpu, nor a Cohere model)
       --ffmpeg PATH       ffmpeg 6.0 or later, for formats besides WAV and AIFF
       --no-idle-release   hold the workers' buffers from the start and when idle
                           (by default they go after 30 s with no request)
   -V, --version           the version
+
+pktito-server ends 1 where it cannot start (a model, a device, ffmpeg or the
+address not to be had), and 2 where the command line cannot be acted on.
 ";
 
 #[derive(Parser)]
@@ -54,6 +62,10 @@ struct Args {
     max_hours: f64,
     #[arg(long, value_name = "N", default_value_t = 16)]
     max_requests: usize,
+    // Where the encoders run: the CPU, the same transcript on every machine,
+    // unless the operator names the GPU; never the library's own choice
+    #[arg(long)]
+    gpu: bool,
     // pk_asr_set_fast_mode: WER level, a few more transcripts not float32's
     #[arg(long)]
     fast: bool,
@@ -65,6 +77,13 @@ struct Args {
     no_idle_release: bool,
 }
 
+/// A command line that cannot be acted on, on any machine: exit 2, where a
+/// run that failed (a file, a device not there) ends 1, as pktito-c's do
+fn bad(why: impl std::fmt::Display) -> ExitCode {
+    eprintln!("pktito-server: {why}");
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -74,6 +93,22 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let args = Args::parse();
+    // what can be refused before anything is opened
+    if args.fast && args.gpu {
+        return bad("--fast is the CPU's arithmetic: not with --gpu");
+    }
+    if args.threads == Some(0) {
+        return bad("-t: 1 or more");
+    }
+    if args.max_requests == 0 {
+        return bad("--max-requests: 1 or more");
+    }
+    if args.max_upload_mb == 0 {
+        return bad("--max-upload-mb: 1 or more");
+    }
+    if args.max_hours.is_nan() || args.max_hours <= 0.0 {
+        return bad("--max-hours: more than 0");
+    }
     let mut models = Vec::new();
     for path in &args.model {
         match Model::load(path) {
@@ -127,24 +162,49 @@ fn main() -> ExitCode {
         }
         None => None,
     };
+    // --fast is a model's that has the mode (Parakeet's encoder): with one
+    // that has none it would change nothing there, and is refused
+    if args.fast {
+        if let Some(m) = models.iter().find(|m| !m.caps.fast_mode) {
+            return bad(format!(
+                "--fast: {} has no fast mode (Parakeet's encoder alone has one)",
+                m.name
+            ));
+        }
+    }
+    let device = if args.gpu { Device::Gpu } else { Device::Cpu };
+    // --gpu is a GPU or nothing: every model's encoder opened on it now,
+    // or the server does not start
+    if device == Device::Gpu {
+        for m in &models {
+            let Some(mut a) = Asr::new(m, 1, false, device) else {
+                eprintln!("pktito-server: {}: out of memory", m.name);
+                return ExitCode::FAILURE;
+            };
+            let (on, gpu) = a.gpu_open();
+            if !on {
+                eprintln!(
+                    "pktito-server: --gpu: no GPU runs {} here: {}",
+                    m.name, gpu.reason
+                );
+                return ExitCode::FAILURE;
+            }
+            tracing::info!("{} on the GPU: {}, {}", m.name, gpu.device, gpu.driver);
+        }
+    }
     // libpktito's count of the cores, from a transcriber made to ask it
     let threads = args
         .threads
-        .unwrap_or_else(|| Asr::new(&models[0], 0, false).map_or(1, |a| a.threads()));
-    if threads == 0 {
-        eprintln!("pktito-server: -t: 1 or more");
-        return ExitCode::FAILURE;
-    }
+        .unwrap_or_else(|| Asr::new(&models[0], 0, false, Device::Cpu).map_or(1, |a| a.threads()));
     // A worker for every 4 threads: libpktito's own split of a transcriber's
     // threads into lanes (core/asr.h, PK_LANE_THREADS), the threads 4 doesn't
     // divide dealt among them. Smaller workers hear more at once, but a
-    // one-chunk request about twice as slowly on half the threads (README,
-    // "Smaller workers"); -w 1, one worker with every thread, hears it as
-    // fast as pktito-c does.
+    // one-chunk request about twice as slowly on half the threads
+    // (AGENT_NOTES.md, "Smaller workers"); -w 1, one worker with every
+    // thread, hears it as fast as pktito-c does.
     let workers = args.workers.unwrap_or((threads / 4).max(1));
     if workers == 0 || workers > threads {
-        eprintln!("pktito-server: -w: from 1 to the threads ({threads})");
-        return ExitCode::FAILURE;
+        return bad(format!("-w: from 1 to the threads ({threads})"));
     }
     if args.workers.is_some() && threads % workers != 0 {
         tracing::warn!("{threads} threads don't divide evenly into {workers} workers");
@@ -155,7 +215,8 @@ fn main() -> ExitCode {
             threads,
             workers,
             fast: args.fast,
-            max_requests: args.max_requests.max(1),
+            device,
+            max_requests: args.max_requests,
             max_seconds: args.max_hours * 3600.0,
             ffmpeg: ffmpeg.clone(),
             idle: (!args.no_idle_release).then_some(IDLE),
@@ -174,7 +235,11 @@ fn main() -> ExitCode {
     tracing::info!(
         "{}, {backend}, {compiler}{}",
         workers_of(&engine.worker_threads),
-        if args.fast { ", fast mode" } else { "" }
+        match (args.fast, device) {
+            (true, _) => ", fast mode",
+            (_, Device::Gpu) => ", encoders on the GPU",
+            _ => "",
+        }
     );
     for m in &models {
         tracing::info!("model {}, {}", m.name, m.languages.join(" "));

@@ -19,13 +19,15 @@
 //! A worker makes its transcribers when its first job needs them, and lets
 //! them go once the server has held no request for IDLE: their buffers are
 //! tens of MB a worker, and making them again costs the next request a few
-//! ms (README, "When the server is idle").
+//! ms (AGENT_NOTES.md, "When the server is idle"). Each runs its encoder
+//! where the operator said, the CPU unless --gpu: a transcriber left to the
+//! library would take a GPU its probe found faster (SRV-11).
 //!
 //! /health and /metrics read it as it goes: what each worker is doing, and
 //! the audio heard and still in hand.
 
 use crate::audio::{self, AudioError, Recording};
-use crate::ffi::{Asr, Chunk, Model, PkJob, PkSeg, PkTok, PkTranscribeOpts, Source, Steps};
+use crate::ffi::{Ask, Asr, Chunk, Device, Heard, Model, Opts, PkJob, PkSeg, Source, Steps};
 use crate::ffmpeg::Ffmpeg;
 use crate::metrics::Histogram;
 use std::collections::{HashMap, VecDeque};
@@ -39,8 +41,8 @@ use tokio::sync::mpsc;
 /// How long the server holds no request before its workers let their
 /// transcribers go. Making them again cost the next request 5 to 26 ms, 1%
 /// at most of a 25 s clip's time, so the spell need not be long: half a
-/// minute keeps them through a client's requests seconds apart (README,
-/// "When the server is idle")
+/// minute keeps them through a client's requests seconds apart
+/// (AGENT_NOTES.md, "When the server is idle")
 pub const IDLE: Duration = Duration::from_secs(30);
 
 pub struct Config {
@@ -50,7 +52,11 @@ pub struct Config {
     /// transcriber's pool, the worker one of them
     pub workers: usize,
     /// libpktito's fast mode (pk_asr_set_fast_mode), in every transcriber
+    /// of a model that has one
     pub fast: bool,
+    /// Where every transcriber's encoder runs: the CPU, or with --gpu a GPU
+    /// or nothing
+    pub device: Device,
     /// Requests taken at once; more are turned away
     pub max_requests: usize,
     /// The longest recording taken, in seconds
@@ -64,7 +70,8 @@ pub struct Config {
 
 /// What a request wants of its recording
 pub enum Task {
-    Transcribe(PkTranscribeOpts),
+    /// Its transcript, as the model is asked for it
+    Transcribe(Opts),
     /// Its speech segments alone (pk_asr_speech)
     Speech,
 }
@@ -124,6 +131,8 @@ impl From<Vec<u8>> for Upload {
 struct Request {
     model: usize,
     task: Option<Task>,
+    /// What each of its jobs is heard with (Opts' ask)
+    ask: Ask,
     upload: Option<Upload>,
     /// Before samples, so that it goes first: it points at them
     steps: Option<Steps>,
@@ -148,6 +157,7 @@ enum Work {
         model: usize,
         samples: Arc<Recording>,
         job: PkJob,
+        ask: Ask,
     },
 }
 
@@ -227,6 +237,7 @@ impl State {
                         model: r.model,
                         samples: r.samples.clone().expect("samples with the steps"),
                         job,
+                        ask: r.ask.clone(),
                     })
                 })
             } else {
@@ -245,17 +256,17 @@ impl State {
         None
     }
 
-    /// A job's tokens into its request, and every chunk that completes out
-    /// to its caller, in order
-    fn heard(&mut self, id: u64, job: &PkJob, toks: Option<Vec<PkTok>>) {
+    /// What a job's stretch was heard as, into its request, and every
+    /// chunk that completes out to its caller, in order
+    fn heard(&mut self, id: u64, job: &PkJob, heard: Option<Heard>) {
         let Some(r) = self.requests.get_mut(&id) else {
-            return; // gone; its job's tokens go with it
+            return; // gone; what its job heard goes with it
         };
         let steps = r.steps.as_mut().expect("steps for a job");
-        let mut failed = toks.is_none();
+        let mut failed = heard.is_none();
         let mut gone = false;
-        if let Some(t) = toks {
-            failed = steps.put(job, &t).is_err();
+        if let Some(h) = heard {
+            failed = steps.put(job, &h).is_err();
         }
         while !failed && !gone {
             match steps.take() {
@@ -342,11 +353,16 @@ impl Slot {
         st.coming -= 1; // the request's own now
         let id = st.next_id;
         st.next_id += 1;
+        let ask = match &task {
+            Task::Transcribe(o) => o.ask.clone(),
+            Task::Speech => Ask::default(),
+        };
         st.requests.insert(
             id,
             Request {
                 model,
                 task: Some(task),
+                ask,
                 upload: Some(upload.into()),
                 steps: None,
                 samples: None,
@@ -505,6 +521,10 @@ impl Engine {
         self.shared.config.fast
     }
 
+    pub fn device(&self) -> Device {
+        self.shared.config.device
+    }
+
     /// Requests in progress: their uploads coming, or their work not done
     pub fn requests(&self) -> usize {
         let st = self.shared.lock();
@@ -614,7 +634,18 @@ fn transcriber<'a>(
     model: usize,
 ) -> Option<&'a mut Asr> {
     if asr[model].is_none() {
-        asr[model] = Asr::new(&s.models[model], s.workers[k].threads, s.config.fast);
+        let m = &s.models[model];
+        let mut a = Asr::new(m, s.workers[k].threads, s.config.fast, s.config.device);
+        // --gpu is a GPU or nothing, as pktito-c's is: a transcriber whose
+        // GPU does not open is none, and its worker counts as failed
+        if let (Some(t), Device::Gpu) = (a.as_mut(), s.config.device) {
+            let (on, gpu) = t.gpu_open();
+            if !on {
+                tracing::error!("worker {k}: {}: no GPU runs it: {}", m.name, gpu.reason);
+                a = None;
+            }
+        }
+        asr[model] = a;
         s.workers[k].broken.store(asr[model].is_none(), Relaxed);
         s.workers[k]
             .holds
@@ -635,6 +666,22 @@ fn release(asr: &mut [Option<Asr>], s: &Shared, k: usize) {
     unsafe {
         libc::malloc_trim(0);
     }
+}
+
+/// With --gpu, a transcriber whose GPU failed partway: the library had the
+/// CPU hear the rest, so what it heard is whole, but the device is not the
+/// one the operator named. It is let go, and the next job makes another,
+/// which opens the GPU again or leaves the worker failed.
+fn gpu_held(asr: &mut [Option<Asr>], s: &Shared, k: usize, model: usize) {
+    if s.config.device != Device::Gpu || asr[model].as_ref().is_none_or(Asr::on_gpu) {
+        return;
+    }
+    tracing::error!(
+        "worker {k}: {}: the GPU stopped and the CPU heard the rest; its transcriber made again",
+        s.models[model].name
+    );
+    asr[model] = None;
+    s.workers[k].holds.fetch_sub(1, Relaxed);
 }
 
 /// Worker k's next job, or None when the engine goes; its transcribers let
@@ -683,10 +730,12 @@ fn work(s: Arc<Shared>, k: usize) {
     // process's only once they are written (README, "When the server is
     // idle": 16 MB made, 204 MB heard, at -t 16)
     if s.config.idle.is_none() {
-        let longest = crate::ffi::transcribe_defaults().max_chunk_s;
         for model in 0..s.models.len() {
-            let silence = vec![0f32; (longest * s.models[model].rate as f64) as usize];
-            let heard = transcriber(&mut asr, &s, k, model).and_then(|a| a.run(&silence));
+            let m = &s.models[model];
+            let longest = m.defaults().max_chunk_s;
+            let silence = vec![0f32; (longest * m.rate as f64) as usize];
+            let heard =
+                transcriber(&mut asr, &s, k, model).and_then(|a| a.run(&silence, &Ask::default()));
             if heard.is_none() {
                 release(&mut asr, &s, k); // held_from_start is then false
                 me.broken.store(true, Relaxed);
@@ -717,14 +766,17 @@ fn work(s: Arc<Shared>, k: usize) {
                 model,
                 samples,
                 job,
+                ask,
             } => {
                 // the stretch from disk, then heard; a stretch that cannot
                 // be read fails its request
                 let (at, end) = (job.at.start as usize, job.at.end as usize);
                 match samples.stretch(at, end.saturating_sub(at)) {
                     Some(x) => {
-                        let toks = transcriber(&mut asr, &s, k, model).and_then(|a| a.run(&x));
-                        s.lock().heard(id, &job, toks);
+                        let heard =
+                            transcriber(&mut asr, &s, k, model).and_then(|a| a.run(&x, &ask));
+                        gpu_held(&mut asr, &s, k, model);
+                        s.lock().heard(id, &job, heard);
                     }
                     None => s.lock().fail(
                         id,
@@ -781,10 +833,13 @@ fn plan(
     };
     let n = samples.len();
     let Some(a) = transcriber(asr, s, k, model) else {
-        s.lock().fail(
-            id,
-            Failure::Internal("no transcriber: out of memory or threads".into()),
-        );
+        let why = match s.config.device {
+            Device::Cpu => "no transcriber: out of memory or threads",
+            Device::Gpu => {
+                "no transcriber: out of memory or threads, or no GPU runs it (the log says which)"
+            }
+        };
+        s.lock().fail(id, Failure::Internal(why.into()));
         return;
     };
     match task {
@@ -806,6 +861,7 @@ fn plan(
             // point at, and go before them (Request's field order); if the
             // request is gone, they go here, before the samples too.
             let steps = unsafe { Steps::new(a, &*samples, &o) };
+            gpu_held(asr, s, k, model);
             let mut st = s.lock();
             let Some(r) = st.requests.get_mut(&id) else {
                 drop(steps);
@@ -815,8 +871,7 @@ fn plan(
                 None => st.fail(
                     id,
                     Failure::Internal(
-                        "out of memory, the recording unreadable from disk, or max_chunk_s under a second"
-                            .into(),
+                        "out of memory, or the recording unreadable from disk".into(),
                     ),
                 ),
                 Some(steps) => {

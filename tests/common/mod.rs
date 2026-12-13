@@ -1,11 +1,12 @@
 //! What the tests share: a libpktito tree (PKTITO_DIR, or ../libpktito),
 //! its models and test recording, and its pktito-c, whose answers the
-//! server's are held to.
+//! server's are held to. A model is named as the tests name it: nano,
+//! 2b, ultra, v2 or v3.
 
 #![allow(dead_code)]
 
 use pktito_server::engine::{Config, Engine, IDLE};
-use pktito_server::ffi::Model;
+use pktito_server::ffi::{Device, Model};
 use pktito_server::ffmpeg::Ffmpeg;
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,8 +18,42 @@ pub fn libpktito() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../libpktito")))
 }
 
+/// A model's file name, without .pkf
+pub fn model_name(name: &str) -> &'static str {
+    match name {
+        "nano" => "cohere-transcribe-2.0-nano",
+        "2b" => "cohere-transcribe-2.0",
+        "ultra" => "parakeet-ultra",
+        "v2" => "parakeet-tdt-0.6b-v2",
+        "v3" => "parakeet-tdt-0.6b-v3",
+        other => panic!("no model {other} in the tests"),
+    }
+}
+
 pub fn model_path(name: &str) -> PathBuf {
-    libpktito().join(format!("models/parakeet-tdt-0.6b-{name}.pkf"))
+    libpktito().join(format!("models/{}.pkf", model_name(name)))
+}
+
+/// libpktito's tests/data/test.NAME.json for a model, the document
+/// pktito-c --cpu --json writes of test.wav, less its "engine" line
+pub fn test_json(name: &str, fast: bool) -> Vec<u8> {
+    let stem = if name == "nano" { "cohere-nano" } else { name };
+    data(&format!(
+        "test.{stem}{}.json",
+        if fast { ".fast" } else { "" }
+    ))
+}
+
+/// A document less its "engine" line, the one line a release changes, as
+/// libpktito's tests/check-c.sh compares one with tests/data's (its doc())
+pub fn doc(json: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len());
+    for line in json.split_inclusive(|&b| b == b'\n') {
+        if !line.starts_with(b"  \"engine\": ") {
+            out.extend_from_slice(line);
+        }
+    }
+    out
 }
 
 /// The model, or None and a note when the tree has not got it
@@ -60,10 +95,13 @@ pub fn test_wav_times(n: usize) -> Vec<u8> {
     out
 }
 
-/// pktito-c's standard output for the arguments, run in the tree
+/// pktito-c's standard output for the arguments, run in the tree, on the
+/// CPU: without --cpu, a pktito-c built with Vulkan may take a GPU, where
+/// the server stays on the CPU unless --gpu
 pub fn cli(args: &[&str]) -> Vec<u8> {
     let tree = libpktito();
     let out = Command::new(tree.join("pktito-c"))
+        .arg("--cpu")
         .args(args)
         .current_dir(&tree)
         .output()
@@ -83,6 +121,7 @@ pub fn engine(models: Vec<Arc<Model>>, threads: usize, workers: usize, fast: boo
             threads,
             workers,
             fast,
+            device: Device::Cpu,
             max_requests: 16,
             max_seconds: 4.0 * 3600.0,
             ffmpeg: None,
@@ -147,6 +186,7 @@ pub fn engine_ffmpeg(models: Vec<Arc<Model>>, ff: Arc<Ffmpeg>, max_seconds: f64)
             threads: 2,
             workers: 1,
             fast: false,
+            device: Device::Cpu,
             max_requests: 16,
             max_seconds,
             ffmpeg: Some(ff),

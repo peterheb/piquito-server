@@ -1,8 +1,8 @@
 [package]
 name = "pktito-server"
-version = "0.9.7"
+version = "1.0.0-rc.1"
 edition = "2021"
-description = "Parakeet TDT speech recognition over HTTP, OpenAI's transcription API, on libpktito"
+description = "Speech recognition over HTTP, OpenAI's transcription API, on libpktito: the Cohere Transcribe and Parakeet models Piquito runs"
 license = "MIT"
 publish = false
 

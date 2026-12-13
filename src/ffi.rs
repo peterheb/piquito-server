@@ -1,6 +1,11 @@
 //! libpktito through its own `extern "C"` (core/pktito.h, core/wav.h,
 //! core/resample.h), and the few safe types the server holds it by.
 //!
+//! Each `Pk` struct is the header's, field for field and in its order: a
+//! mirror that went stale would still compile, and read every field after
+//! the change wrong, so tests/layout.rs compiles the header with these
+//! sizes and offsets asserted and fails on any that differ.
+//!
 //! The library's own rules carry over: a model is read-only once loaded and
 //! may be shared by any number of threads (Model is Sync); a transcriber
 //! belongs to one thread at a time (Asr is Send, not Sync), as does a
@@ -10,12 +15,14 @@
 use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
 use std::path::Path;
 
+/// A token and when the model wrote it, in samples from its stretch's
+/// first (pk_tok)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PkTok {
     pub id: i32,
-    pub frame: i32,
-    pub dur: i32,
+    pub start: i32,
+    pub end: i32,
 }
 
 #[repr(C)]
@@ -28,12 +35,12 @@ pub struct PkSeg {
 /// A recording as libpktito reads it, a stretch at a time through `read`
 /// (pk_audio), here a Source's
 #[repr(C)]
-struct PkAudio {
-    n: i64,
-    read: Option<unsafe extern "C" fn(*mut c_void, i64, *mut f32, usize) -> c_int>,
-    arg: *mut c_void,
+pub struct PkAudio {
+    pub n: i64,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, i64, *mut f32, usize) -> c_int>,
+    pub arg: *mut c_void,
     /// for a recording still being read; a Source's length is known
-    wait: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    pub wait: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
 }
 
 /// A recording at the model's rate, read a stretch at a time: what the
@@ -84,40 +91,124 @@ pub struct PkJob {
     pub at: PkSeg,
 }
 
+/// What a caller says of a recording (pk_ask): NULL and PK_STYLE_DEFAULT
+/// are the model's own
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PkAsk {
+    pub language: *const c_char,
+    pub context: *const c_char,
+    /// pk_style: an enum, an int in C
+    pub style: c_int,
+}
+
+pub const PK_STYLE_DEFAULT: c_int = 0;
+pub const PK_STYLE_VERBATIM: c_int = 1;
+pub const PK_STYLE_CLEAN: c_int = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct PkTranscribeOpts {
     pub max_chunk_s: f64,
     pub retry: c_int,
     pub context: c_int,
+    pub ask: PkAsk,
+}
+
+/// A word: bytes [text, text + len) of its stretch's text, and when it was
+/// said, [start, end) in samples, its letters ending at said; tokens [tok,
+/// tok + ntok) (pk_word)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PkWord {
+    pub text: i32,
+    pub len: i32,
+    pub start: i32,
+    pub end: i32,
+    pub said: i32,
+    pub tok: i32,
+    pub ntok: i32,
+}
+
+/// What was heard in a stretch of audio (pk_heard)
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PkHeard {
+    pub text: *const c_char,
+    pub text_len: usize,
+    pub language: *const c_char,
+    pub words: *const PkWord,
+    pub n_words: c_long,
+    pub toks: *const PkTok,
+    pub n_toks: c_long,
+}
+
+impl PkHeard {
+    fn empty() -> PkHeard {
+        PkHeard {
+            text: std::ptr::null(),
+            text_len: 0,
+            language: std::ptr::null(),
+            words: std::ptr::null(),
+            n_words: 0,
+            toks: std::ptr::null(),
+            n_toks: 0,
+        }
+    }
 }
 
 #[repr(C)]
-struct PkChunkOut {
-    i: usize,
-    n: usize,
-    at: PkSeg,
-    toks: *const PkTok,
-    count: c_long,
-    retried: c_int,
-    done: i64,
-    total: i64,
-    at_frame: i32,
+pub struct PkChunkOut {
+    pub i: usize,
+    pub n: usize,
+    pub at: PkSeg,
+    pub heard: PkHeard,
+    pub retried: c_int,
+    pub done: i64,
+    pub total: i64,
     /// 1 only of a recording still being read
-    provisional: c_int,
+    pub provisional: c_int,
+    pub speech: *const PkSeg,
+    pub n_speech: usize,
+}
+
+/// What a model is and can do (pk_model_caps)
+#[repr(C)]
+pub struct PkModelCaps {
+    /// pk_task: an enum, an int in C
+    pub task: c_int,
+    pub family: *const c_char,
+    pub id: *const c_char,
+    pub languages: *const c_char,
+    pub takes_language: c_int,
+    pub tells_language: c_int,
+    pub takes_context: c_int,
+    pub styles: c_int,
+    pub word_times: c_int,
+    pub streams: c_int,
+    pub fast_mode: c_int,
+    pub time_step_s: f64,
+    pub chunk_s: f64,
+    pub max_chunk_s: f64,
+    pub retry: c_int,
+    pub context: c_int,
+}
+
+pub const PK_TASK_ASR: c_int = 1;
+
+/// A word of a transcript with its own text and its times in milliseconds
+/// of the recording (pk_tword)
+#[repr(C)]
+pub struct PkTword {
+    pub text: *const c_char,
+    pub start: i64,
+    pub end: i64,
+    pub said: i64,
+    pub glued: c_int,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PkWord {
-    pub tok: i32,
-    pub ntok: i32,
-    pub start: i32,
-    pub end: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
 pub struct PkSegParams {
     pub threshold: f64,
     pub neg_threshold: f64,
@@ -127,13 +218,6 @@ pub struct PkSegParams {
     pub speech_pad_ms: f64,
     pub min_silence_at_max_speech_ms: f64,
     pub use_max_poss_sil_at_max_speech: c_int,
-}
-
-#[repr(C)]
-pub struct PkCapword {
-    pub text: *const c_char,
-    pub start: i64,
-    pub end: i64,
 }
 
 #[repr(C)]
@@ -157,6 +241,38 @@ pub struct PkSentence {
     pub n: i32,
     pub flags: i32,
 }
+
+/// A passage where the model likely failed (pk_mark): milliseconds
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PkMark {
+    pub start: i64,
+    pub end: i64,
+    pub kinds: c_int,
+    pub unheard: i64,
+}
+
+/// A GPU's state as the library says it (pk_gpu_info)
+#[repr(C)]
+pub struct PkGpuInfo {
+    /// pk_gpu_status: an enum, an int in C
+    pub status: c_int,
+    pub api: [c_char; 16],
+    pub device: [c_char; 128],
+    pub driver: [c_char; 64],
+    pub tier: [c_char; 64],
+    pub reason: [c_char; 160],
+    pub gpu_gmac: f64,
+    pub cpu_gmac: f64,
+    pub exact: c_int,
+    pub asr: c_int,
+    pub diar: c_int,
+}
+
+/// pk_asr_set_gpu's modes: the CPU alone, or a GPU or nothing (gpu/gpu.h;
+/// 1, the library's own choice, is not one the server makes)
+const GPU_OFF: c_int = 0;
+const GPU_FORCE: c_int = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -194,27 +310,37 @@ extern "C" {
     fn pk_model_free(m: *mut PkModel);
     fn pk_model_name(m: *const PkModel) -> *const c_char;
     fn pk_model_meta(m: *const PkModel, key: *const c_char) -> *const c_char;
+    fn pk_model_has_encoder(m: *const PkModel) -> c_int;
     fn pk_model_rate(m: *const PkModel) -> c_int;
-    fn pk_model_frame_seconds(m: *const PkModel) -> f64;
+    fn pk_model_caps_get(m: *const PkModel, out: *mut PkModelCaps);
+    fn pk_asr_check(m: *const PkModel, ask: *const PkAsk, err: *mut c_char, errlen: usize)
+        -> c_int;
     fn pk_asr_new(m: *const PkModel, threads: c_int) -> *mut PkAsr;
     fn pk_asr_free(a: *mut PkAsr);
     fn pk_asr_threads(a: *const PkAsr) -> c_int;
     fn pk_asr_set_fast_mode(a: *mut PkAsr, on: c_int);
-    fn pk_asr_run(a: *mut PkAsr, x: *const f32, n: usize, toks: *mut *const PkTok) -> c_long;
-    fn pk_transcribe_defaults(o: *mut PkTranscribeOpts);
+    fn pk_asr_set_gpu(a: *mut PkAsr, mode: c_int) -> c_int;
+    fn pk_asr_gpu(a: *const PkAsr, out: *mut PkGpuInfo) -> c_int;
+    fn pk_asr_gpu_open(a: *mut PkAsr, out: *mut PkGpuInfo) -> c_int;
+    fn pk_asr_run(
+        a: *mut PkAsr,
+        x: *const f32,
+        n: usize,
+        ask: *const PkAsk,
+        out: *mut PkHeard,
+    ) -> c_long;
+    fn pk_transcribe_defaults(m: *const PkModel, o: *mut PkTranscribeOpts);
     fn pk_steps_new(a: *mut PkAsr, x: *const PkAudio, o: *const PkTranscribeOpts) -> *mut PkSteps;
     fn pk_steps_chunks(s: *const PkSteps) -> usize;
     fn pk_steps_job(s: *mut PkSteps, j: *mut PkJob) -> c_int;
-    fn pk_steps_put(s: *mut PkSteps, j: *const PkJob, toks: *const PkTok, count: c_long) -> c_int;
+    fn pk_steps_put(s: *mut PkSteps, j: *const PkJob, heard: *const PkHeard) -> c_int;
     fn pk_steps_take(s: *mut PkSteps, out: *mut PkChunkOut) -> c_int;
     fn pk_steps_free(s: *mut PkSteps);
-    fn pk_text(m: *const PkModel, t: *const PkTok, n: usize, out: *mut c_char, cap: usize)
-        -> usize;
     fn pk_piece(m: *const PkModel, id: i32, len: *mut usize) -> *const c_char;
-    fn pk_words(m: *const PkModel, t: *const PkTok, n: usize, out: *mut PkWord) -> usize;
     fn pk_backend() -> *const c_char;
     fn pk_compiler() -> *const c_char;
     fn pk_version() -> *const c_char;
+    fn pk_gpu_describe(out: *mut PkGpuInfo);
     fn pk_seg_defaults(p: *mut PkSegParams);
     fn pk_asr_speech(
         a: *mut PkAsr,
@@ -223,23 +349,40 @@ extern "C" {
         out: *mut PkSeg,
         cap: usize,
     ) -> c_long;
+    fn pk_twords(
+        h: *const PkHeard,
+        at: i64,
+        rate: c_int,
+        buf: *mut c_char,
+        cap: usize,
+        out: *mut PkTword,
+    ) -> usize;
     fn pk_captions(
-        w: *const PkCapword,
+        w: *const PkTword,
         n: usize,
         speaker: *const i32,
         lang: *const c_char,
         media_end: i64,
         out: *mut PkCue,
     ) -> c_long;
-    fn pk_language(w: *const PkCapword, n: usize) -> *const c_char;
+    fn pk_language_guess(w: *const PkTword, n: usize) -> *const c_char;
     fn pk_sentences(
-        m: *const PkModel,
-        t: *const PkTok,
+        w: *const PkTword,
         n: usize,
         speaker: *const i32,
         lang: *const c_char,
         done: c_int,
         out: *mut PkSentence,
+    ) -> c_long;
+    fn pk_marks(
+        w: *const PkTword,
+        n: usize,
+        speech: *const PkSeg,
+        ns: usize,
+        rate: c_int,
+        lang: *const c_char,
+        out: *mut PkMark,
+        cap: usize,
     ) -> c_long;
     pub fn pk_wav_open_file(
         f: *mut libc::FILE,
@@ -291,7 +434,95 @@ pub fn version() -> String {
     unsafe { owned(pk_version()) }
 }
 
-/// A loaded .pkf: the recognizer, its vocabulary and Silero's VAD
+/// How a transcript is written, of those a model writes in (pk_style)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// The model's own
+    #[default]
+    Default,
+    Verbatim,
+    Clean,
+}
+
+/// What a request says of its recording (pk_ask): the language spoken, a
+/// two-letter code the model lists, and the style. A model that cannot
+/// take one refuses it (Model::check), and never passes it over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ask {
+    pub language: Option<String>,
+    pub style: Style,
+}
+
+impl Ask {
+    /// f with the ask as libpktito reads it, its language's string alive
+    /// for the call
+    fn with<R>(&self, f: impl FnOnce(&PkAsk) -> R) -> R {
+        let language = self
+            .language
+            .as_deref()
+            .map(|l| CString::new(l).unwrap_or_default());
+        let ask = PkAsk {
+            language: language.as_ref().map_or(std::ptr::null(), |l| l.as_ptr()),
+            context: std::ptr::null(),
+            style: match self.style {
+                Style::Default => PK_STYLE_DEFAULT,
+                Style::Verbatim => PK_STYLE_VERBATIM,
+                Style::Clean => PK_STYLE_CLEAN,
+            },
+        };
+        f(&ask)
+    }
+}
+
+/// How a recording is transcribed (pk_transcribe_opts): the longest chunk,
+/// the retry of speech the model wrote nothing for, the context past a cut
+/// in mid-sentence, and what is said of it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opts {
+    pub max_chunk_s: f64,
+    pub retry: bool,
+    pub context: bool,
+    pub ask: Ask,
+}
+
+impl Opts {
+    fn with<R>(&self, f: impl FnOnce(&PkTranscribeOpts) -> R) -> R {
+        self.ask.with(|ask| {
+            f(&PkTranscribeOpts {
+                max_chunk_s: self.max_chunk_s,
+                retry: self.retry as c_int,
+                context: self.context as c_int,
+                ask: *ask,
+            })
+        })
+    }
+}
+
+/// What a recognizer's model can do and be asked (pk_model_caps), owned
+#[derive(Clone, Debug, Default)]
+pub struct Caps {
+    /// The file's architecture: "parakeet-tdt", "cohere-asr"
+    pub family: String,
+    /// The file's digest, 64 hex digits
+    pub id: String,
+    /// It may be told the language spoken
+    pub takes_language: bool,
+    /// Bits 1 << style of the styles it writes in
+    pub styles: i32,
+    /// Its words have times
+    pub word_times: bool,
+    /// pk_asr_set_fast_mode changes something
+    pub fast_mode: bool,
+    /// What its times are multiples of, in seconds
+    pub time_step_s: f64,
+    /// The most it hears at once, in seconds; 0, no limit of its own
+    pub max_chunk_s: f64,
+    /// It has the retry, and the context past a cut
+    pub retry: bool,
+    pub context: bool,
+}
+
+/// A loaded .pkf: a recognizer, its vocabulary and Silero's VAD
 pub struct Model {
     ptr: *mut PkModel,
     pub name: String,
@@ -299,10 +530,10 @@ pub struct Model {
     pub languages: Vec<String>,
     /// It writes English alone, and English's rules apply to its captions
     pub english: bool,
-    /// Whose model it is (its "credit" metadata: NVIDIA's, for Parakeet)
+    /// Whose model it is (its "credit" metadata: NVIDIA's, Cohere's)
     pub credit: String,
     pub rate: u32,
-    pub frame_seconds: f64,
+    pub caps: Caps,
 }
 
 // core/pktito.h: "A model is read-only once loaded and may be shared by any
@@ -311,6 +542,9 @@ unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
 impl Model {
+    /// A recognizer's model file, whole: a diarizer's, an embedder's or a
+    /// slim file (its only encoder an NPU's, which the server runs none of)
+    /// is refused, with why
     pub fn load(path: &Path) -> Result<Model, String> {
         let p = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let mut err = [0 as c_char; 512];
@@ -320,21 +554,48 @@ impl Model {
         }
         let meta = |key: &CStr| owned(unsafe { pk_model_meta(ptr, key.as_ptr()) });
         let languages = meta(c"languages");
-        unsafe {
-            Ok(Model {
-                ptr,
-                name: owned(pk_model_name(ptr)),
-                english: languages == "en",
-                languages: languages
-                    .split(',')
-                    .filter(|l| !l.is_empty())
-                    .map(String::from)
-                    .collect(),
-                credit: meta(c"credit"),
-                rate: pk_model_rate(ptr) as u32,
-                frame_seconds: pk_model_frame_seconds(ptr),
-            })
+        let mut c = std::mem::MaybeUninit::<PkModelCaps>::zeroed();
+        let c = unsafe {
+            pk_model_caps_get(ptr, c.as_mut_ptr());
+            c.assume_init()
+        };
+        let m = Model {
+            ptr,
+            name: owned(unsafe { pk_model_name(ptr) }),
+            english: languages == "en",
+            languages: languages
+                .split([',', ' '])
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect(),
+            credit: meta(c"credit"),
+            rate: unsafe { pk_model_rate(ptr) } as u32,
+            caps: Caps {
+                family: owned(c.family),
+                id: owned(c.id),
+                takes_language: c.takes_language != 0,
+                styles: c.styles,
+                word_times: c.word_times != 0,
+                fast_mode: c.fast_mode != 0,
+                time_step_s: c.time_step_s,
+                max_chunk_s: c.max_chunk_s,
+                retry: c.retry != 0,
+                context: c.context != 0,
+            },
+        };
+        if c.task != PK_TASK_ASR {
+            return Err(format!(
+                "{} is not a recognizer's model: the server transcribes, and runs no diarizer or embedder",
+                m.name
+            ));
         }
+        if unsafe { pk_model_has_encoder(ptr) } == 0 {
+            return Err(format!(
+                "{} is a slim model file, whose only encoder is an NPU's: the server runs the whole model, {}.pkf",
+                m.name, m.name
+            ));
+        }
+        Ok(m)
     }
 
     /// It writes the language (a two-letter code)
@@ -342,99 +603,45 @@ impl Model {
         self.languages.iter().any(|l| l == language)
     }
 
-    /// The text of the tokens, as pktito-c writes it (pk_text)
-    pub fn text(&self, toks: &[PkTok]) -> String {
-        let mut cap = 256.max(toks.len() * 16);
-        loop {
-            let mut buf = vec![0u8; cap];
-            let len = unsafe {
-                pk_text(
-                    self.ptr,
-                    toks.as_ptr(),
-                    toks.len(),
-                    buf.as_mut_ptr() as *mut c_char,
-                    cap,
-                )
-            };
-            if len < cap {
-                buf.truncate(len);
-                return String::from_utf8(buf)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            }
-            cap = len + 1;
+    /// Whether it can take what is asked of it (pk_asr_check), and if not,
+    /// why
+    pub fn check(&self, ask: &Ask) -> Result<(), String> {
+        let mut err = [0 as c_char; 256];
+        let rc = ask.with(|a| unsafe { pk_asr_check(self.ptr, a, err.as_mut_ptr(), err.len()) });
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(message(&err))
         }
     }
 
-    /// A word's text (pk_text), cut at 1023 bytes as pktito-c cuts one
-    pub fn word(&self, toks: &[PkTok]) -> String {
-        let mut buf = [0u8; 1024];
-        let len = unsafe {
-            pk_text(
-                self.ptr,
-                toks.as_ptr(),
-                toks.len(),
-                buf.as_mut_ptr() as *mut c_char,
-                buf.len(),
-            )
+    /// Its own transcription (pk_transcribe_defaults): the chunk it was
+    /// measured at, and the retry and the context where it has them
+    pub fn defaults(&self) -> Opts {
+        let mut o = std::mem::MaybeUninit::<PkTranscribeOpts>::zeroed();
+        let o = unsafe {
+            pk_transcribe_defaults(self.ptr, o.as_mut_ptr());
+            o.assume_init()
         };
-        let len = if len < buf.len() {
-            len
-        } else {
-            buf.iter().position(|&b| b == 0).unwrap_or(0)
-        };
-        String::from_utf8_lossy(&buf[..len]).into_owned()
+        Opts {
+            max_chunk_s: o.max_chunk_s,
+            retry: o.retry != 0,
+            context: o.context != 0,
+            ask: Ask::default(),
+        }
     }
 
-    /// A token's piece of the vocabulary, U+2581 standing for its space, cut
-    /// at 255 bytes as pktito-c's --json cuts it
-    pub fn piece(&self, id: i32) -> String {
+    /// A token's piece of the vocabulary, its bytes as the file has them:
+    /// U+2581 stands for a space, and a piece may be one byte of a
+    /// character (pk_piece)
+    pub fn piece(&self, id: i32) -> Vec<u8> {
         let mut len = 0usize;
         let p = unsafe { pk_piece(self.ptr, id, &mut len) };
         if p.is_null() {
-            return String::new();
+            return Vec::new();
         }
         #[allow(clippy::unnecessary_cast)] // as in message()
-        let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, len.min(255)) };
-        String::from_utf8_lossy(bytes).into_owned()
-    }
-
-    /// The words of the tokens, as NeMo groups them (pk_words)
-    pub fn words(&self, toks: &[PkTok]) -> Vec<PkWord> {
-        let mut out = vec![PkWord::default(); toks.len()];
-        let n = unsafe { pk_words(self.ptr, toks.as_ptr(), toks.len(), out.as_mut_ptr()) };
-        out.truncate(n);
-        out
-    }
-
-    /// The sentences of a recording's tokens, their frames counted from its
-    /// start (pk_sentences); lang a two-letter code, or None. done when the
-    /// tokens run to the recording's end; before it, the words after the
-    /// last sentence are none yet. None if memory runs out.
-    pub fn sentences(
-        &self,
-        toks: &[PkTok],
-        lang: Option<&str>,
-        done: bool,
-    ) -> Option<Vec<PkSentence>> {
-        let lang = lang.map(|l| CString::new(l).unwrap_or_default());
-        let lp = lang.as_ref().map_or(std::ptr::null(), |l| l.as_ptr());
-        let mut out = vec![PkSentence::default(); toks.len()];
-        let n = unsafe {
-            pk_sentences(
-                self.ptr,
-                toks.as_ptr(),
-                toks.len(),
-                std::ptr::null(), // no speakers: the server runs no diarizer
-                lp,
-                done as c_int,
-                out.as_mut_ptr(),
-            )
-        };
-        if n < 0 {
-            return None;
-        }
-        out.truncate(n as usize);
-        Some(out)
+        unsafe { std::slice::from_raw_parts(p as *const u8, len) }.to_vec()
     }
 }
 
@@ -442,6 +649,295 @@ impl Drop for Model {
     fn drop(&mut self) {
         unsafe { pk_model_free(self.ptr) }
     }
+}
+
+/// What was heard in a stretch, owned (pk_heard): its text, its language
+/// where it was asked, its words and its tokens, times in samples from the
+/// stretch's first
+#[derive(Clone, Debug, Default)]
+pub struct Heard {
+    /// The text's bytes and a NUL after them, as pk_heard's text is
+    text: Vec<u8>,
+    pub language: Option<String>,
+    pub words: Vec<PkWord>,
+    pub toks: Vec<PkTok>,
+}
+
+impl Heard {
+    /// A copy of h, whose pointers are the library's until its next call
+    ///
+    /// # Safety
+    /// h's pointers must be as pk_heard's are: text_len bytes and a NUL,
+    /// n_words words, n_toks tokens
+    unsafe fn of(h: &PkHeard) -> Heard {
+        unsafe fn slice<T: Copy>(p: *const T, n: c_long) -> Vec<T> {
+            if n > 0 && !p.is_null() {
+                std::slice::from_raw_parts(p, n as usize).to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        let mut text = if h.text.is_null() {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(h.text as *const u8, h.text_len).to_vec()
+        };
+        text.push(0);
+        Heard {
+            text,
+            language: (!h.language.is_null()).then(|| owned(h.language)),
+            words: slice(h.words, h.n_words),
+            toks: slice(h.toks, h.n_toks),
+        }
+    }
+
+    /// The text's bytes, UTF-8
+    pub fn text(&self) -> &[u8] {
+        &self.text[..self.text.len().saturating_sub(1)]
+    }
+
+    /// f with this as libpktito reads a pk_heard
+    fn with<R>(&self, f: impl FnOnce(&PkHeard) -> R) -> R {
+        let mut text = self.text.clone();
+        if text.is_empty() {
+            text.push(0);
+        }
+        let language = self
+            .language
+            .as_deref()
+            .map(|l| CString::new(l).unwrap_or_default());
+        f(&PkHeard {
+            text: text.as_ptr() as *const c_char,
+            text_len: text.len() - 1,
+            language: language.as_ref().map_or(std::ptr::null(), |l| l.as_ptr()),
+            words: self.words.as_ptr(),
+            n_words: self.words.len() as c_long,
+            toks: self.toks.as_ptr(),
+            n_toks: self.toks.len() as c_long,
+        })
+    }
+
+    /// Its words as a transcript's (pk_twords): each with its own text and
+    /// its times in milliseconds of the recording, for a stretch that
+    /// starts at sample `at` of it, at `rate` samples a second
+    pub fn twords(&self, at: i64, rate: u32) -> Vec<TWord> {
+        let n = self.words.len();
+        let mut buf = vec![0u8; self.text().len() + n + 1];
+        let mut out: Vec<PkTword> = (0..n)
+            .map(|_| PkTword {
+                text: std::ptr::null(),
+                start: 0,
+                end: 0,
+                said: 0,
+                glued: 0,
+            })
+            .collect();
+        self.with(|h| unsafe {
+            pk_twords(
+                h,
+                at,
+                rate as c_int,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len(),
+                out.as_mut_ptr(),
+            )
+        });
+        out.iter()
+            .map(|w| TWord {
+                text: if w.text.is_null() {
+                    CString::default()
+                } else {
+                    unsafe { CStr::from_ptr(w.text) }.to_owned()
+                },
+                start: w.start,
+                end: w.end,
+                said: w.said,
+                glued: w.glued != 0,
+            })
+            .collect()
+    }
+}
+
+/// A word of a transcript (pk_tword), owned: its text, with the
+/// punctuation it carries; its start, end and where its letters end, in
+/// milliseconds of the recording; and whether no space goes before it
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TWord {
+    pub text: CString,
+    pub start: i64,
+    pub end: i64,
+    pub said: i64,
+    pub glued: bool,
+}
+
+impl TWord {
+    pub fn str(&self) -> std::borrow::Cow<'_, str> {
+        self.text.to_string_lossy()
+    }
+}
+
+/// The words as libpktito reads them, pointing at their texts
+fn view(words: &[TWord]) -> Vec<PkTword> {
+    words
+        .iter()
+        .map(|w| PkTword {
+            text: w.text.as_ptr(),
+            start: w.start,
+            end: w.end,
+            said: w.said,
+            glued: w.glued as c_int,
+        })
+        .collect()
+}
+
+fn lang_c(lang: Option<&str>) -> Option<CString> {
+    lang.map(|l| CString::new(l).unwrap_or_default())
+}
+
+fn ptr_of(s: &Option<CString>) -> *const c_char {
+    s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())
+}
+
+/// Subtitle cues of words in order (pk_captions), in lang, a two-letter
+/// code: "en" adds the English rules, "ja", "zh" and "ko" their own lines.
+/// None if memory runs out.
+pub fn captions(words: &[TWord], lang: Option<&str>, media_end: i64) -> Option<Vec<PkCue>> {
+    let w = view(words);
+    let mut out = vec![PkCue::default(); w.len().max(1)];
+    let lang = lang_c(lang);
+    let n = unsafe {
+        pk_captions(
+            w.as_ptr(),
+            w.len(),
+            std::ptr::null(), // no speakers: the server runs no diarizer
+            ptr_of(&lang),
+            media_end,
+            out.as_mut_ptr(),
+        )
+    };
+    if n < 0 {
+        return None;
+    }
+    out.truncate(n as usize);
+    Some(out)
+}
+
+/// The language of the words (pk_language_guess), its two-letter code;
+/// None for words too few, or no language ahead by enough
+pub fn language_guess(words: &[TWord]) -> Option<String> {
+    let w = view(words);
+    let l = unsafe { pk_language_guess(w.as_ptr(), w.len()) };
+    (!l.is_null()).then(|| owned(l))
+}
+
+/// The sentences of words in order (pk_sentences), lang a two-letter code
+/// or None. done when the words run to the recording's end; before it, the
+/// words after the last sentence's end are none yet. None if memory runs
+/// out.
+pub fn sentences(words: &[TWord], lang: Option<&str>, done: bool) -> Option<Vec<PkSentence>> {
+    let w = view(words);
+    let mut out = vec![PkSentence::default(); w.len().max(1)];
+    let lang = lang_c(lang);
+    let n = unsafe {
+        pk_sentences(
+            w.as_ptr(),
+            w.len(),
+            std::ptr::null(), // no speakers
+            ptr_of(&lang),
+            done as c_int,
+            out.as_mut_ptr(),
+        )
+    };
+    if n < 0 {
+        return None;
+    }
+    out.truncate(n as usize);
+    Some(out)
+}
+
+/// The passages where the model likely failed (pk_marks), of a recording's
+/// words (times from its start) and Silero's speech segments in samples at
+/// rate; lang the words' language, or None. None if memory runs out.
+pub fn marks(
+    words: &[TWord],
+    speech: &[PkSeg],
+    rate: u32,
+    lang: Option<&str>,
+) -> Option<Vec<PkMark>> {
+    let w = view(words);
+    let lang = lang_c(lang);
+    let count = |out: *mut PkMark, cap: usize| unsafe {
+        pk_marks(
+            w.as_ptr(),
+            w.len(),
+            speech.as_ptr(),
+            speech.len(),
+            rate as c_int,
+            ptr_of(&lang),
+            out,
+            cap,
+        )
+    };
+    // the first call says the room for every mark found, before those
+    // under 5 s apart are joined; the second, given it, how many there are
+    // once joined (core/pktito.h)
+    let room = count(std::ptr::null_mut(), 0);
+    if room <= 0 {
+        return (room == 0).then(Vec::new);
+    }
+    let mut out = vec![PkMark::default(); room as usize];
+    let n = count(out.as_mut_ptr(), out.len());
+    if n < 0 {
+        return None;
+    }
+    out.truncate(n as usize);
+    Some(out)
+}
+
+/// What a GPU is doing, or why none is, as the library says it
+/// (pk_gpu_info), owned
+#[derive(Clone, Debug, Default)]
+pub struct Gpu {
+    /// pk_gpu_status: 0 off, 1 none found, 2 found and not taken, 3 active
+    pub status: i32,
+    pub device: String,
+    pub driver: String,
+    pub reason: String,
+}
+
+impl Gpu {
+    fn of(g: &PkGpuInfo) -> Gpu {
+        Gpu {
+            status: g.status,
+            device: message(&g.device),
+            driver: message(&g.driver),
+            reason: message(&g.reason),
+        }
+    }
+}
+
+fn gpu_info() -> std::mem::MaybeUninit<PkGpuInfo> {
+    std::mem::MaybeUninit::zeroed()
+}
+
+/// The machine's GPU as the library's probe finds it (pk_gpu_describe)
+pub fn gpu_describe() -> Gpu {
+    let mut g = gpu_info();
+    unsafe {
+        pk_gpu_describe(g.as_mut_ptr());
+        Gpu::of(&g.assume_init())
+    }
+}
+
+/// Where a transcriber's encoder runs: the server's operator says, and the
+/// library never chooses (pk_asr_set_gpu's auto mode is not used)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Device {
+    /// The CPU alone: the same transcript on every machine
+    #[default]
+    Cpu,
+    /// A GPU through Vulkan, or nothing (--gpu)
+    Gpu,
 }
 
 /// A transcriber on its own pool of threads, the calling thread one of them
@@ -453,12 +949,25 @@ pub struct Asr {
 unsafe impl Send for Asr {}
 
 impl Asr {
-    pub fn new(m: &Model, threads: usize, fast: bool) -> Option<Asr> {
+    /// A transcriber of m on `threads` threads (0: one a core), its encoder
+    /// on `device` from the start, and in the fast mode where fast is set
+    /// and the model has one. None if memory or a thread cannot be had.
+    pub fn new(m: &Model, threads: usize, fast: bool, device: Device) -> Option<Asr> {
         let ptr = unsafe { pk_asr_new(m.ptr, threads as c_int) };
         if ptr.is_null() {
             return None;
         }
-        unsafe { pk_asr_set_fast_mode(ptr, fast as c_int) };
+        // A transcriber starts in the library's auto mode, in which a build
+        // with Vulkan takes a GPU its probe finds faster: set before it
+        // hears anything, since it opens its GPU at its first audio
+        let mode = match device {
+            Device::Cpu => GPU_OFF,
+            Device::Gpu => GPU_FORCE,
+        };
+        unsafe {
+            pk_asr_set_gpu(ptr, mode);
+            pk_asr_set_fast_mode(ptr, (fast && m.caps.fast_mode) as c_int);
+        }
         Some(Asr { ptr })
     }
 
@@ -466,18 +975,32 @@ impl Asr {
         unsafe { pk_asr_threads(self.ptr) as usize }
     }
 
-    /// pk_asr_run: NeMo's transcript of exactly these samples, its tokens
-    /// copied out of the transcriber. None if memory runs out.
-    pub fn run(&mut self, x: &[f32]) -> Option<Vec<PkTok>> {
-        let mut t: *const PkTok = std::ptr::null();
-        let n = unsafe { pk_asr_run(self.ptr, x.as_ptr(), x.len(), &mut t) };
+    /// Its GPU encoder opened now, not at the first audio (pk_asr_gpu_open):
+    /// whether it runs on the GPU, and the library's account of it
+    pub fn gpu_open(&mut self) -> (bool, Gpu) {
+        let mut g = gpu_info();
+        unsafe {
+            let on = pk_asr_gpu_open(self.ptr, g.as_mut_ptr()) != 0;
+            (on, Gpu::of(&g.assume_init()))
+        }
+    }
+
+    /// Whether its encoder runs on a GPU now (pk_asr_gpu): one that failed
+    /// partway is dropped, and the CPU hears the rest
+    pub fn on_gpu(&self) -> bool {
+        unsafe { pk_asr_gpu(self.ptr, std::ptr::null_mut()) != 0 }
+    }
+
+    /// pk_asr_run: the model's transcript of exactly these samples, with
+    /// ask said of them, copied out of the transcriber. None if the model
+    /// cannot take the ask, memory runs out or the encoder cannot run.
+    pub fn run(&mut self, x: &[f32], ask: &Ask) -> Option<Heard> {
+        let mut h = PkHeard::empty();
+        let n = ask.with(|a| unsafe { pk_asr_run(self.ptr, x.as_ptr(), x.len(), a, &mut h) });
         if n < 0 {
             return None;
         }
-        if n == 0 {
-            return Some(Vec::new());
-        }
-        Some(unsafe { std::slice::from_raw_parts(t, n as usize) }.to_vec())
+        Some(unsafe { Heard::of(&h) })
     }
 
     /// The speech in x (pk_asr_speech), Silero's defaults. None if memory
@@ -509,28 +1032,18 @@ impl Drop for Asr {
     }
 }
 
-/// pk_transcribe_defaults, then the caller's changes
-pub fn transcribe_defaults() -> PkTranscribeOpts {
-    let mut o = PkTranscribeOpts {
-        max_chunk_s: 0.0,
-        retry: 0,
-        context: 0,
-    };
-    unsafe { pk_transcribe_defaults(&mut o) };
-    o
-}
-
 /// One of a recording's chunks, in order, as pk_steps_take has it
 #[derive(Clone, Debug)]
 pub struct Chunk {
     pub i: usize,
     pub n: usize,
+    /// Its samples in the recording
     pub at: PkSeg,
-    pub toks: Vec<PkTok>,
+    /// What was heard in it, times from at.start, its retries' included
+    pub heard: Heard,
     pub retried: i32,
-    /// at.start in frames: a token's frame plus this counts from the
-    /// recording's start
-    pub at_frame: i32,
+    /// Silero's speech segments that meet it, in the recording's samples
+    pub speech: Vec<PkSeg>,
 }
 
 /// pk_steps said -1: memory ran out, or a job came back that it did not
@@ -548,14 +1061,16 @@ unsafe impl Send for Steps {}
 
 impl Steps {
     /// The VAD and the chunks of x, on a's threads. None if memory runs
-    /// out, x cannot be read, or max_chunk_s is under a second.
+    /// out, x cannot be read, the model cannot take o (a chunk longer than
+    /// it hears, a retry or a context it has not, an ask it refuses), or
+    /// max_chunk_s is under a second.
     ///
     /// # Safety
     /// x must outlive the Steps, which reads it until it is dropped (its
     /// pk_audio, which pk_steps_new copies, points at x).
-    pub unsafe fn new<S: Source>(a: &mut Asr, x: &S, o: &PkTranscribeOpts) -> Option<Steps> {
+    pub unsafe fn new<S: Source>(a: &mut Asr, x: &S, o: &Opts) -> Option<Steps> {
         let rec = audio_of(x);
-        let ptr = pk_steps_new(a.ptr, &rec, o);
+        let ptr = o.with(|o| pk_steps_new(a.ptr, &rec, o));
         if ptr.is_null() {
             None
         } else {
@@ -581,9 +1096,9 @@ impl Steps {
         }
     }
 
-    /// A job's tokens, as pk_asr_run gave them
-    pub fn put(&mut self, j: &PkJob, toks: &[PkTok]) -> Result<(), StepsFailed> {
-        match unsafe { pk_steps_put(self.ptr, j, toks.as_ptr(), toks.len() as c_long) } {
+    /// What a job's stretch was heard as, as pk_asr_run gave it
+    pub fn put(&mut self, j: &PkJob, heard: &Heard) -> Result<(), StepsFailed> {
+        match heard.with(|h| unsafe { pk_steps_put(self.ptr, j, h) }) {
             0 => Ok(()),
             _ => Err(StepsFailed),
         }
@@ -595,18 +1110,18 @@ impl Steps {
             i: 0,
             n: 0,
             at: PkSeg::default(),
-            toks: std::ptr::null(),
-            count: 0,
+            heard: PkHeard::empty(),
             retried: 0,
             done: 0,
             total: 0,
-            at_frame: 0,
             provisional: 0,
+            speech: std::ptr::null(),
+            n_speech: 0,
         };
         match unsafe { pk_steps_take(self.ptr, &mut c) } {
             1 => {
-                let toks = if c.count > 0 {
-                    unsafe { std::slice::from_raw_parts(c.toks, c.count as usize) }.to_vec()
+                let speech = if c.n_speech > 0 && !c.speech.is_null() {
+                    unsafe { std::slice::from_raw_parts(c.speech, c.n_speech) }.to_vec()
                 } else {
                     Vec::new()
                 };
@@ -614,9 +1129,9 @@ impl Steps {
                     i: c.i,
                     n: c.n,
                     at: c.at,
-                    toks,
+                    heard: unsafe { Heard::of(&c.heard) },
                     retried: c.retried,
-                    at_frame: c.at_frame,
+                    speech,
                 }))
             }
             0 => Ok(None),
@@ -628,61 +1143,6 @@ impl Steps {
 impl Drop for Steps {
     fn drop(&mut self) {
         unsafe { pk_steps_free(self.ptr) }
-    }
-}
-
-/// Subtitle cues of words in order (pk_captions), in lang, a two-letter
-/// code: "en" adds the English rules. None if memory runs out.
-pub fn captions(
-    texts: &[CString],
-    times: &[(i64, i64)],
-    lang: Option<&str>,
-    media_end: i64,
-) -> Option<Vec<PkCue>> {
-    let w: Vec<PkCapword> = texts
-        .iter()
-        .zip(times)
-        .map(|(t, &(start, end))| PkCapword {
-            text: t.as_ptr(),
-            start,
-            end,
-        })
-        .collect();
-    let mut out = vec![PkCue::default(); w.len().max(1)];
-    let lang = lang.map(|l| CString::new(l).unwrap_or_default());
-    let lang = lang.as_ref().map_or(std::ptr::null(), |l| l.as_ptr());
-    let n = unsafe {
-        pk_captions(
-            w.as_ptr(),
-            w.len(),
-            std::ptr::null(), // no speakers
-            lang,
-            media_end,
-            out.as_mut_ptr(),
-        )
-    };
-    if n < 0 {
-        return None;
-    }
-    out.truncate(n as usize);
-    Some(out)
-}
-
-/// The language of the words (pk_language), its two-letter code
-pub fn language(texts: &[CString]) -> Option<String> {
-    let w: Vec<PkCapword> = texts
-        .iter()
-        .map(|t| PkCapword {
-            text: t.as_ptr(),
-            start: 0,
-            end: 0,
-        })
-        .collect();
-    let l = unsafe { pk_language(w.as_ptr(), w.len()) };
-    if l.is_null() {
-        None
-    } else {
-        Some(owned(l))
     }
 }
 
@@ -743,16 +1203,7 @@ impl Drop for Resampler {
 
 /// Silero's segment parameters at their defaults
 pub fn seg_defaults() -> PkSegParams {
-    let mut p = PkSegParams {
-        threshold: 0.0,
-        neg_threshold: 0.0,
-        min_speech_ms: 0.0,
-        max_speech_s: 0.0,
-        min_silence_ms: 0.0,
-        speech_pad_ms: 0.0,
-        min_silence_at_max_speech_ms: 0.0,
-        use_max_poss_sil_at_max_speech: 0,
-    };
+    let mut p = PkSegParams::default();
     unsafe { pk_seg_defaults(&mut p) };
     p
 }

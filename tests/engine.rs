@@ -10,19 +10,21 @@ mod common;
 use pktito_server::engine::{
     deal, Busy, Config, Engine, Event, Failure, Health, Task, Workers, IDLE,
 };
-use pktito_server::ffi::{self, Model, PkTranscribeOpts};
+use pktito_server::ffi::{Device, Model, Opts};
 use pktito_server::format::{self, Transcript};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A transcription's events to their end, as pktito-c --json would print
 /// them, and when the last came
-fn answer(m: &Model, fast: bool, mut rx: UnboundedReceiver<Event>) -> (String, Instant) {
+fn answer(m: &Model, fast: bool, o: &Opts, mut rx: UnboundedReceiver<Event>) -> (String, Instant) {
     let mut t = Transcript {
         model: m,
         fast,
         file: "test.wav".to_string(),
         samples: 0,
+        opts: o.clone(),
+        language: None,
         chunks: Vec::new(),
     };
     loop {
@@ -35,10 +37,10 @@ fn answer(m: &Model, fast: bool, mut rx: UnboundedReceiver<Event>) -> (String, I
     }
 }
 
-fn opts(max_chunk_s: f64) -> PkTranscribeOpts {
-    PkTranscribeOpts {
+fn opts(m: &Model, max_chunk_s: f64) -> Opts {
+    Opts {
         max_chunk_s,
-        ..ffi::transcribe_defaults()
+        ..m.defaults()
     }
 }
 
@@ -63,7 +65,7 @@ fn requests_at_once_each_get_pktito_cs_answer() {
         long.to_str().unwrap(),
     ]))
     .unwrap();
-    let want_short = String::from_utf8(common::data("test.v2.json")).unwrap();
+    let want_short = common::test_json("v2", false);
     assert!(want_long.matches("\"start\": ").count() > 12 * 2);
 
     let engine = common::engine(vec![m.clone()], 6, 3, false);
@@ -74,30 +76,36 @@ fn requests_at_once_each_get_pktito_cs_answer() {
     let mut rxs: Vec<_> = (0..4)
         .map(|_| {
             engine
-                .submit(0, common::test_wav_times(2), Task::Transcribe(opts(10.0)))
+                .submit(
+                    0,
+                    common::test_wav_times(2),
+                    Task::Transcribe(opts(&m, 10.0)),
+                )
                 .unwrap()
         })
         .collect();
     rxs.push(
         engine
-            .submit(
-                0,
-                common::data("test.wav"),
-                Task::Transcribe(ffi::transcribe_defaults()),
-            )
+            .submit(0, common::data("test.wav"), Task::Transcribe(m.defaults()))
             .unwrap(),
     );
+    let (long, short) = (opts(&m, 10.0), m.defaults());
     let answers: Vec<(String, Instant)> = std::thread::scope(|s| {
         let waits: Vec<_> = rxs
             .into_iter()
-            .map(|rx| s.spawn(|| answer(&m, false, rx)))
+            .enumerate()
+            .map(|(k, rx)| {
+                let o = if k < 4 { &long } else { &short };
+                let m = &m;
+                s.spawn(move || answer(m, false, o, rx))
+            })
             .collect();
         waits.into_iter().map(|w| w.join().unwrap()).collect()
     });
     for (k, (json, _)) in answers[..4].iter().enumerate() {
         assert!(*json == want_long, "request {k}");
     }
-    assert!(answers[4].0 == want_short);
+    assert!(common::doc(answers[4].0.as_bytes()) == want_short);
     // the short one, sent last, is done before the long ones are
     let last_long = answers[..4].iter().map(|a| a.1).max().unwrap();
     assert!(answers[4].1 < last_long);
@@ -116,18 +124,18 @@ fn a_request_whose_caller_goes_is_dropped() {
     let engine = common::engine(vec![m.clone()], 4, 2, false);
     drop(
         engine
-            .submit(0, common::test_wav_times(4), Task::Transcribe(opts(10.0)))
+            .submit(
+                0,
+                common::test_wav_times(4),
+                Task::Transcribe(opts(&m, 10.0)),
+            )
             .unwrap(),
     );
     let rx = engine
-        .submit(
-            0,
-            common::data("test.wav"),
-            Task::Transcribe(ffi::transcribe_defaults()),
-        )
+        .submit(0, common::data("test.wav"), Task::Transcribe(m.defaults()))
         .unwrap();
-    let (json, _) = answer(&m, false, rx);
-    assert!(json.as_bytes() == common::data("test.v2.json"));
+    let (json, _) = answer(&m, false, &m.defaults(), rx);
+    assert!(common::doc(json.as_bytes()) == common::test_json("v2", false));
     let t0 = Instant::now();
     while engine.requests() > 0 {
         assert!(
@@ -145,12 +153,13 @@ fn what_cannot_be_heard_is_said() {
         threads: 2,
         workers: 1,
         fast: false,
+        device: Device::Cpu,
         max_requests,
         max_seconds,
         ffmpeg: None,
         idle: Some(IDLE),
     };
-    let task = || Task::Transcribe(ffi::transcribe_defaults());
+    let task = || Task::Transcribe(m.defaults());
     // two minutes' work on two threads: the third request comes while both are heard
     let engine = Engine::new(vec![m.clone()], config(2, 90.0));
     let _a = engine.submit(0, common::data("test.wav"), task()).unwrap();
@@ -206,6 +215,7 @@ fn a_slot_is_held_from_before_the_upload() {
             threads: 2,
             workers: 1,
             fast: false,
+            device: Device::Cpu,
             max_requests: 2,
             max_seconds: 90.0,
             ffmpeg: None,
@@ -237,7 +247,7 @@ fn a_job_that_panics_fails_its_request_alone() {
     // one worker: the request after the panic is heard by the one that caught it
     let engine = common::engine(vec![m.clone()], 2, 1, false);
     assert_eq!(engine.workers, 1);
-    let task = || Task::Transcribe(ffi::transcribe_defaults());
+    let task = || Task::Transcribe(m.defaults());
     // a model the engine has not got: its plan panics
     let mut wrong = engine.submit(1, common::data("test.wav"), task()).unwrap();
     assert!(matches!(
@@ -247,9 +257,10 @@ fn a_job_that_panics_fails_its_request_alone() {
     let (json, _) = answer(
         &m,
         false,
+        &m.defaults(),
         engine.submit(0, common::data("test.wav"), task()).unwrap(),
     );
-    assert!(json.as_bytes() == common::data("test.v2.json"));
+    assert!(common::doc(json.as_bytes()) == common::test_json("v2", false));
     assert_eq!(engine.requests(), 0);
 }
 
@@ -261,7 +272,7 @@ fn silence_is_heard_at_once() {
     let mut wav = common::test_wav_times(1);
     wav[44..].fill(0);
     let mut rx = engine
-        .submit(0, wav, Task::Transcribe(ffi::transcribe_defaults()))
+        .submit(0, wav, Task::Transcribe(m.defaults()))
         .unwrap();
     assert!(matches!(
         rx.blocking_recv(),
@@ -351,22 +362,23 @@ fn an_idle_servers_transcribers_go_and_come_back() {
             threads: 2,
             workers: 2,
             fast: false,
+            device: Device::Cpu,
             max_requests: 16,
             max_seconds: 3600.0,
             ffmpeg: None,
             idle: Some(idle),
         },
     );
-    let task = || Task::Transcribe(ffi::transcribe_defaults());
+    let task = || Task::Transcribe(m.defaults());
     assert_eq!(engine.transcribers(), 0, "none made before a job needs it");
     let rx = engine.submit(0, common::data("test.wav"), task()).unwrap();
-    let (first, _) = answer(&m, false, rx);
+    let (first, _) = answer(&m, false, &m.defaults(), rx);
     assert!(engine.transcribers() > 0);
     assert!(holds(&engine, 0), "idle, the workers let theirs go");
 
     // made again, the same answer
     let rx = engine.submit(0, common::data("test.wav"), task()).unwrap();
-    let (again, _) = answer(&m, false, rx);
+    let (again, _) = answer(&m, false, &m.defaults(), rx);
     assert_eq!(first, again);
     assert!(engine.transcribers() > 0);
 
@@ -389,6 +401,7 @@ fn with_no_idle_release_the_transcribers_stay() {
             threads: 2,
             workers: 2,
             fast: false,
+            device: Device::Cpu,
             max_requests: 16,
             max_seconds: 3600.0,
             ffmpeg: None,
@@ -399,13 +412,9 @@ fn with_no_idle_release_the_transcribers_stay() {
     assert!(engine.held_from_start());
     assert_eq!(engine.transcribers(), 2);
     let rx = engine
-        .submit(
-            0,
-            common::data("test.wav"),
-            Task::Transcribe(ffi::transcribe_defaults()),
-        )
+        .submit(0, common::data("test.wav"), Task::Transcribe(m.defaults()))
         .unwrap();
-    answer(&m, false, rx);
+    answer(&m, false, &m.defaults(), rx);
     let held = engine.transcribers();
     assert_eq!(held, 2);
     std::thread::sleep(Duration::from_secs(1));

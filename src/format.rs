@@ -1,110 +1,98 @@
-//! The answers. pktito_json is pktito-c --json's document, pktito/1, byte
-//! for byte, so that an answer here compares with the CLI's (tests/api.rs
-//! holds it to libpktito's tests/data/test.v2.json), and srt and vtt are
-//! pktito-c --srt's and
-//! --vtt's: the same words, times, cues and characters. json, text and
+//! The answers. pktito_json is pktito-c --json's document, piquito/1, byte
+//! for byte (core/cli.c, json_doc), so that an answer here compares with
+//! the CLI's (tests/api.rs holds it to libpktito's tests/data/test.v2.json,
+//! test.cohere-nano.json and the rest), and srt and vtt are pktito-c --srt's
+//! and --vtt's: the same words, times, cues and characters. json, text and
 //! verbose_json are OpenAI's. Their text is the transcript's sentences
 //! (pk_sentences), the lines pktito-c prints, with a space between them;
 //! verbose_json's segments are those sentences.
+//!
+//! Everything here works on words, a chunk's text and times as any model
+//! gives them (pk_twords), never on tokens: a Cohere model's tokens have no
+//! times of their own, and may be less than a character (docs/API-1.0.md).
 
-use crate::ffi::{self, Chunk, Model, PkTok, PK_CUE_PAUSE};
+use crate::ffi::{self, Chunk, Model, Opts, PkSeg, PkTok, Style, TWord, PK_CUE_PAUSE};
 use serde_json::{json, Value};
-use std::ffi::CString;
 use std::fmt::Write;
-use std::ops::Range;
 
+/// A word of a chunk: its text and times as pk_twords gives them, in
+/// milliseconds of the recording; where the document and the subtitles end
+/// it; and its tokens' ids
+#[derive(Clone, Debug)]
 pub struct Word {
-    pub text: String,
-    /// Seconds into the recording, as pktito-c reckons them
-    pub start: f64,
-    pub end: f64,
+    pub tw: TWord,
+    /// Its end as pktito-c writes it (core/cli.c, word_ends): at its last
+    /// token's, but no later than its chunk's, nor the next word's start,
+    /// and no earlier than its own start
+    pub wend: i64,
+    pub ids: Vec<i32>,
 }
 
-pub struct Token {
-    pub id: i32,
-    pub piece: String,
-    pub start: f64,
-    pub end: f64,
-}
-
-/// A chunk's tokens as text, words and times
-pub struct Heard {
-    pub start: f64,
-    pub end: f64,
-    pub retried: i32,
-    pub text: String,
-    pub words: Vec<Word>,
-    pub tokens: Vec<Token>,
-    /// Its tokens, frames counted from the recording's start
-    pub toks: Vec<PkTok>,
-    /// Its own start in those frames (pk_chunk_out's at_frame)
-    pub at_frame: i32,
-    /// Each token's word's end, in seconds
-    pub wend: Vec<f64>,
-}
-
-/// A chunk as pktito-c prints it (core/cli.c, print_chunk), its times in
-/// the same arithmetic
-pub fn heard(m: &Model, c: &Chunk) -> Heard {
-    let rate = m.rate as f64;
-    let fs = m.frame_seconds;
-    let start = c.at.start as f64 / rate;
-    let stop = c.at.end as f64 / rate;
-    // A word ends at its last token's end, but no later than its chunk,
-    // nor than the next word's start, and no earlier than its own
-    // (core/cli.c, word_ends)
-    let found = m.words(&c.toks);
-    let mut wend = vec![0.0; c.toks.len()];
-    let mut words = Vec::with_capacity(found.len());
-    for (k, w) in found.iter().enumerate() {
-        let s = start + w.start as f64 * fs;
-        let mut e = start + w.end as f64 * fs;
-        if e > stop {
-            e = stop;
+impl Word {
+    /// The word as the captions and the marks take it, ending at wend
+    fn cap(&self) -> TWord {
+        TWord {
+            end: self.wend,
+            said: self.wend,
+            ..self.tw.clone()
         }
-        if let Some(next) = found.get(k + 1) {
-            let n = start + next.start as f64 * fs;
-            if e > n {
-                e = n;
-            }
-        }
-        let e = if e > s { e } else { s };
-        let toks = w.tok as usize..(w.tok + w.ntok) as usize;
-        wend[toks.clone()].fill(e);
-        words.push(Word {
-            text: m.word(&c.toks[toks]),
-            start: s,
-            end: e,
-        });
     }
-    let tokens = c
-        .toks
+}
+
+/// A chunk as the answers need it
+pub struct Heard {
+    /// Its samples in the recording
+    pub at: PkSeg,
+    /// The last of the recording's chunks: its sentences run to the end
+    pub last: bool,
+    pub retried: i32,
+    pub words: Vec<Word>,
+    /// Its tokens, times in samples from at.start
+    pub toks: Vec<PkTok>,
+    /// Silero's speech segments that meet it, in the recording's samples
+    pub speech: Vec<PkSeg>,
+}
+
+/// A sample of the recording in milliseconds, a half rounded up, as
+/// pk_twords and pktito-c's ms_of reckon it
+fn ms_of(sample: i64, rate: u32) -> i64 {
+    let rate = rate as i64;
+    (sample * 1000 + rate / 2) / rate
+}
+
+/// A chunk as pktito-c keeps it (core/cli.c, print_chunk): its words with
+/// their times in the recording, and where each ends
+pub fn heard(m: &Model, c: &Chunk) -> Heard {
+    let h = &c.heard;
+    let tw = h.twords(c.at.start, m.rate);
+    let stop = c.at.end - c.at.start;
+    let words = h
+        .words
         .iter()
-        .map(|t| Token {
-            id: t.id,
-            piece: m.piece(t.id),
-            start: start + t.frame as f64 * fs,
-            end: start + (t.frame + t.dur) as f64 * fs,
-        })
-        .collect();
-    let toks = c
-        .toks
-        .iter()
-        .map(|t| PkTok {
-            frame: t.frame + c.at_frame,
-            ..*t
+        .zip(tw)
+        .enumerate()
+        .map(|(k, (w, tw))| {
+            let mut e = (w.end as i64).min(stop);
+            if let Some(next) = h.words.get(k + 1) {
+                e = e.min(next.start as i64);
+            }
+            let e = e.max(w.start as i64);
+            let toks = (w.tok.max(0) as usize).min(h.toks.len())
+                ..((w.tok + w.ntok).max(0) as usize).min(h.toks.len());
+            Word {
+                tw,
+                wend: ms_of(c.at.start + e, m.rate),
+                ids: h.toks[toks].iter().map(|t| t.id).collect(),
+            }
         })
         .collect();
     Heard {
-        start,
-        end: stop,
+        at: c.at,
+        last: c.i + 1 == c.n,
         retried: c.retried,
-        text: m.text(&c.toks),
         words,
-        tokens,
-        toks,
-        at_frame: c.at_frame,
-        wend,
+        toks: h.toks.clone(),
+        speech: c.speech.clone(),
     }
 }
 
@@ -116,6 +104,12 @@ pub struct Transcript<'a> {
     pub file: String,
     /// Its length in the model's samples
     pub samples: usize,
+    /// What it was transcribed with, as asked of the model
+    pub opts: Opts,
+    /// The language the request named: asked of a model that takes one
+    /// (opts.ask), and the transcript's either way, as pktito-c --language
+    /// is where it chose a model that is not told one
+    pub language: Option<String>,
     pub chunks: Vec<Heard>,
 }
 
@@ -126,15 +120,15 @@ impl Transcript<'_> {
 
     /// Its sentences, its chunks given in order. None if memory runs out
     pub fn sentences(&self) -> Option<Vec<Sentence>> {
-        self.sentences_with(Sentences::new(self.model))
+        self.sentences_with(Sentences::new(self.model, self.language.as_deref()))
     }
 
     fn sentences_with(&self, mut s: Sentences) -> Option<Vec<Sentence>> {
         let mut out = Vec::new();
         for c in &self.chunks {
-            out.extend(s.add(self.model, c)?);
+            out.extend(s.add(c)?);
         }
-        out.extend(s.finish(self.model)?);
+        out.extend(s.finish()?);
         Some(out)
     }
 
@@ -147,24 +141,28 @@ impl Transcript<'_> {
         self.chunks.iter().flat_map(|c| c.words.iter())
     }
 
-    /// Its language's two-letter code: the English model's, or what its
-    /// words say (pk_language), None when they say too little
+    /// Every word as the captions and the marks take it
+    fn cap_words(&self) -> Vec<TWord> {
+        self.words().map(Word::cap).collect()
+    }
+
+    /// Its language's two-letter code: the request's, the English model's,
+    /// or what all its words say (pk_language_guess), None when they say
+    /// too little (core/cli.c, file_language)
     pub fn language(&self) -> Option<String> {
+        if let Some(l) = &self.language {
+            return Some(l.clone());
+        }
         if self.model.english {
             return Some("en".into());
         }
-        let texts: Vec<CString> = self.words().map(|w| cstring(&w.text)).collect();
-        ffi::language(&texts)
+        ffi::language_guess(&self.cap_words())
     }
 }
 
-fn cstring(s: &str) -> CString {
-    CString::new(s).unwrap_or_default() // a word's text holds no NUL
-}
-
-/// A sentence: its tokens' place among the recording's, and its text
+/// A sentence: its words, and its text
 pub struct Sentence {
-    pub toks: Range<usize>,
+    pub words: Vec<Word>,
     pub text: String,
 }
 
@@ -174,66 +172,83 @@ pub fn text_of(sentences: &[Sentence]) -> String {
     texts.join(" ")
 }
 
+/// Words' texts as one, a space between two but where the second is glued
+/// to the first or either has none (core/cli.c, tail_text)
+fn joined<'a>(words: impl Iterator<Item = &'a TWord>) -> String {
+    let mut s = String::new();
+    for w in words {
+        let t = w.str();
+        if !s.is_empty() && !t.is_empty() && !w.glued {
+            s.push(' ');
+        }
+        s.push_str(&t);
+    }
+    s
+}
+
 /// A recording's sentences as its chunks come, as pktito-c prints them
 /// (core/cli.c, print_sentences). A sentence that runs on into the next
-/// chunk waits for it. The language is the English model's, or what the
-/// multilingual model's words say once they say it.
+/// chunk waits for it. The language is the request's, the English
+/// model's, or what the words so far say once they say it.
 pub struct Sentences {
     lang: Option<String>,
     /// The words so far, while the language is not known
-    words: Vec<CString>,
-    /// The tokens in no sentence yet
-    tail: Vec<PkTok>,
-    /// The first's place among the recording's tokens
-    at: usize,
+    seen: Vec<TWord>,
+    /// The words in no sentence yet
+    tail: Vec<Word>,
     /// A sentence with no text is one too: the document's, where the
     /// lines pktito-c prints leave it out
     empty: bool,
 }
 
 impl Sentences {
-    pub fn new(m: &Model) -> Sentences {
+    pub fn new(m: &Model, language: Option<&str>) -> Sentences {
         Sentences {
-            lang: m.english.then(|| "en".to_string()),
-            words: Vec::new(),
+            lang: language
+                .map(String::from)
+                .or_else(|| m.english.then(|| "en".to_string())),
+            seen: Vec::new(),
             tail: Vec::new(),
-            at: 0,
             empty: false,
         }
     }
 
-    /// The sentences that end in a chunk. None if memory runs out
-    pub fn add(&mut self, m: &Model, c: &Heard) -> Option<Vec<Sentence>> {
-        self.tail.extend_from_slice(&c.toks);
-        if self.lang.is_none() && !c.toks.is_empty() {
-            self.words.extend(c.words.iter().map(|w| cstring(&w.text)));
-            self.lang = ffi::language(&self.words);
+    /// The sentences that end in a chunk, all of them in the last. None if
+    /// memory runs out
+    pub fn add(&mut self, c: &Heard) -> Option<Vec<Sentence>> {
+        self.tail.extend_from_slice(&c.words);
+        if self.lang.is_none() && !c.words.is_empty() {
+            self.seen.extend(c.words.iter().map(|w| w.tw.clone()));
+            self.lang = ffi::language_guess(&self.seen);
         }
-        self.take(m, false)
+        self.take(c.last)
     }
 
-    /// The sentences the recording's end ends. None if memory runs out
-    pub fn finish(&mut self, m: &Model) -> Option<Vec<Sentence>> {
-        self.take(m, true)
+    /// The sentences the recording's end ends, of words a last chunk did
+    /// not have. None if memory runs out
+    pub fn finish(&mut self) -> Option<Vec<Sentence>> {
+        self.take(true)
     }
 
-    fn take(&mut self, m: &Model, done: bool) -> Option<Vec<Sentence>> {
-        let found = m.sentences(&self.tail, self.lang.as_deref(), done)?;
+    fn take(&mut self, done: bool) -> Option<Vec<Sentence>> {
+        if self.tail.is_empty() {
+            return Some(Vec::new());
+        }
+        let all: Vec<TWord> = self.tail.iter().map(|w| w.tw.clone()).collect();
+        let found = ffi::sentences(&all, self.lang.as_deref(), done)?;
         let mut out = Vec::new();
         for s in &found {
             let r = s.first as usize..(s.first + s.n) as usize;
-            let text = m.text(&self.tail[r.clone()]);
+            let text = joined(all[r.clone()].iter());
             if self.empty || !text.is_empty() {
                 out.push(Sentence {
-                    toks: self.at + r.start..self.at + r.end,
+                    words: self.tail[r].to_vec(),
                     text,
                 });
             }
         }
         if let Some(s) = found.last() {
-            let used = (s.first + s.n) as usize;
-            self.tail.drain(..used);
-            self.at += used;
+            self.tail.drain(..(s.first + s.n) as usize);
         }
         Some(out)
     }
@@ -279,143 +294,215 @@ fn time(s: &mut String, x: f64) {
     }
 }
 
+/// Milliseconds as sb_time writes their seconds
+fn time_ms(s: &mut String, ms: i64) {
+    time(s, ms as f64 / 1000.0);
+}
+
 /// A recording's end in milliseconds, which no cue may pass, as pktito-c
 /// rounds it
 fn media_end(t: &Transcript) -> i64 {
     (t.seconds() * 1000.0).round() as i64
 }
 
-/// pk_captions' cues of every word, with the words they count. None if
-/// memory runs out
-fn cues<'a>(t: &'a Transcript) -> Option<(Vec<ffi::PkCue>, Vec<&'a Word>)> {
-    let texts: Vec<CString> = t.words().map(|w| cstring(&w.text)).collect();
-    let times: Vec<(i64, i64)> = t
-        .words()
-        .map(|w| {
-            (
-                (w.start * 1000.0).round() as i64,
-                (w.end * 1000.0).round() as i64,
-            )
-        })
-        .collect();
-    let cues = ffi::captions(&texts, &times, t.language().as_deref(), media_end(t))?;
-    Some((cues, t.words().collect()))
+/// Whether bytes are whole characters of UTF-8, as a piece of text is and
+/// a byte piece of a character's later bytes is not (core/cli.c,
+/// utf8_whole, whose test this is: lead bytes and continuations alone)
+fn utf8_whole(s: &[u8]) -> bool {
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        let k = if c < 0x80 {
+            1
+        } else if c & 0xE0 == 0xC0 {
+            2
+        } else if c & 0xF0 == 0xE0 {
+            3
+        } else if c & 0xF8 == 0xF0 {
+            4
+        } else {
+            0
+        };
+        if k == 0 || k > s.len() - i {
+            return false;
+        }
+        if s[i + 1..i + k].iter().any(|&b| b & 0xC0 != 0x80) {
+            return false;
+        }
+        i += k;
+    }
+    true
+}
+
+/// A token's piece as the document writes it: "piece", its text cut at 255
+/// bytes, or where it is no text alone (a byte of a character), "bytes",
+/// its first 127 in hex (core/cli.c, json_doc)
+fn piece(s: &mut String, p: &[u8]) {
+    if utf8_whole(p) {
+        let cut = &p[..p.len().min(255)];
+        let cut = &cut[..cut.iter().position(|&b| b == 0).unwrap_or(cut.len())];
+        s.push_str("\"piece\": ");
+        json_str(s, &String::from_utf8_lossy(cut));
+    } else {
+        let hex: String = p.iter().take(127).map(|b| format!("{b:02x}")).collect();
+        s.push_str("\"bytes\": ");
+        json_str(s, &hex);
+    }
+}
+
+/// The document's "asked": every option that shaped the transcript, as it
+/// was in force, null where the model was left to itself (core/cli.c,
+/// json_asked)
+fn asked(s: &mut String, o: &Opts, fast: bool) {
+    s.push_str("\"asked\": {\"language\": ");
+    match &o.ask.language {
+        Some(l) => json_str(s, l),
+        None => s.push_str("null"),
+    }
+    s.push_str(", \"style\": ");
+    s.push_str(match o.ask.style {
+        Style::Default => "null",
+        Style::Verbatim => "\"verbatim\"",
+        Style::Clean => "\"clean\"",
+    });
+    s.push_str(", \"context\": null, \"max_chunk\": ");
+    time(s, o.max_chunk_s);
+    let _ = write!(
+        s,
+        ", \"retry\": {}, \"context_cut\": {}, \"fast\": {}}}",
+        o.retry, o.context, fast
+    );
 }
 
 /// pktito-c --json of one file (core/cli.c, json_doc), the document
-/// pktito/1: the file, the model, the words' language; the sentences, each
-/// with its words; the subtitles' cues, each with its lines; and the chunks
-/// the recording was cut into, each with its tokens. None if memory runs
-/// out.
+/// piquito/1 (libpktito's docs/API-1.0.md): the engine and the model that
+/// made it, with its file's digest; the file and its length; what was
+/// asked; the words' language; how fine the times are; the sentences, each
+/// with its words; the subtitles' cues, each with its lines; the marks,
+/// where the model likely failed; and the chunks the recording was cut
+/// into, each with its tokens. None if memory runs out.
 pub fn pktito_json(t: &Transcript) -> Option<String> {
     let m = t.model;
-    let fs = m.frame_seconds;
-    let mut s = String::from("{\n  \"format\": \"pktito/1\",\n  \"file\": ");
+    let lang = t.language();
+    let mut s = String::from("{\n  \"format\": \"piquito/1\",\n  \"engine\": {\"version\": ");
+    json_str(&mut s, &ffi::version());
+    s.push_str("},\n  \"models\": {\"recognizer\": {\"name\": ");
+    json_str(&mut s, &m.name);
+    s.push_str(", \"id\": ");
+    json_str(&mut s, &m.caps.id);
+    s.push_str(", \"family\": ");
+    json_str(&mut s, &m.caps.family);
+    s.push_str("}},\n  \"file\": ");
     json_str(&mut s, &t.file);
     s.push_str(",\n  \"duration\": ");
     time(&mut s, t.seconds());
-    s.push_str(",\n  \"model\": ");
-    json_str(&mut s, &m.name);
-    if t.fast {
-        s.push_str(",\n  \"fast\": true");
-    }
+    s.push_str(",\n  ");
+    asked(&mut s, &t.opts, t.fast);
     s.push_str(",\n  \"language\": ");
-    match t.language() {
-        Some(l) => json_str(&mut s, &l),
+    match &lang {
+        Some(l) => json_str(&mut s, l),
         None => s.push_str("null"),
     }
+    // what every time is a multiple of, and whose they are
+    s.push_str(",\n  \"times\": {\"step\": ");
+    time(&mut s, m.caps.time_step_s);
+    s.push_str(", \"from\": ");
+    s.push_str(if m.caps.word_times {
+        "\"recognizer\"}"
+    } else {
+        "null}"
+    });
 
-    // every token of the recording, its chunk and its word's end
-    let toks: Vec<PkTok> = t
-        .chunks
-        .iter()
-        .flat_map(|c| c.toks.iter().copied())
-        .collect();
-    let of: Vec<(&Heard, f64)> = t
-        .chunks
-        .iter()
-        .flat_map(|c| c.wend.iter().map(move |&e| (c, e)))
-        .collect();
-    let mut all = Sentences::new(m);
+    let mut all = Sentences::new(m, t.language.as_deref());
     all.empty = true;
     let sentences = t.sentences_with(all)?;
     s.push_str(",\n  \"segments\": [");
     for (k, sent) in sentences.iter().enumerate() {
-        let tk = &toks[sent.toks.clone()];
-        let at = &of[sent.toks.clone()];
-        // a word's time is its chunk's start and its own frames past it
-        let start_of = |w: &ffi::PkWord| {
-            let c = at[w.tok as usize].0;
-            c.start + (w.start - c.at_frame) as f64 * fs
-        };
-        let words = m.words(tk);
-        let (start, end) = match (words.first(), words.last()) {
-            (Some(a), Some(z)) => (start_of(a), at[z.tok as usize].1),
-            _ => (0.0, 0.0),
-        };
         s.push_str(if k > 0 { ",\n" } else { "\n" });
+        let w = &sent.words;
         s.push_str("    {\"start\": ");
-        time(&mut s, start);
+        time_ms(&mut s, w.first().map_or(0, |w| w.tw.start));
         s.push_str(", \"end\": ");
-        time(&mut s, end);
+        time_ms(&mut s, w.last().map_or(0, |w| w.wend));
         s.push_str(", \"text\": ");
         json_str(&mut s, &sent.text);
         s.push_str(", \"words\": [\n");
-        for (i, w) in words.iter().enumerate() {
+        for (i, w) in w.iter().enumerate() {
             s.push_str(if i > 0 { ",\n" } else { "" });
             s.push_str("      {\"word\": ");
-            json_str(
-                &mut s,
-                &m.word(&tk[w.tok as usize..(w.tok + w.ntok) as usize]),
-            );
+            json_str(&mut s, &w.tw.str());
             s.push_str(", \"start\": ");
-            time(&mut s, start_of(w));
+            time_ms(&mut s, w.tw.start);
             s.push_str(", \"end\": ");
-            time(&mut s, at[w.tok as usize].1);
+            time_ms(&mut s, w.wend);
             s.push('}');
         }
         s.push_str("\n    ]}");
     }
     s.push_str(if sentences.is_empty() { "]" } else { "\n  ]" });
 
-    let (cues, words) = cues(t)?;
+    let words = t.cap_words();
+    let cues = ffi::captions(&words, lang.as_deref(), media_end(t))?;
     s.push_str(",\n  \"captions\": [");
     for (k, cue) in cues.iter().enumerate() {
         s.push_str(if k > 0 { ",\n" } else { "\n" });
         s.push_str("    {\"start\": ");
-        time(&mut s, cue.start as f64 / 1000.0);
+        time_ms(&mut s, cue.start);
         s.push_str(", \"end\": ");
-        time(&mut s, cue.end as f64 / 1000.0);
+        time_ms(&mut s, cue.end);
         s.push_str(", \"lines\": [");
-        let mut line = String::new();
-        for i in cue.first..cue.first + cue.n {
-            if i > cue.first && i == cue.line2 {
-                json_str(&mut s, &line);
-                s.push_str(", ");
-                line.clear();
-            } else if i > cue.first {
-                line.push(' ');
-            }
-            line.push_str(&words[i as usize].text);
+        for (n, line) in lines(&words, cue).iter().enumerate() {
+            s.push_str(if n > 0 { ", " } else { "" });
+            json_str(&mut s, line);
         }
-        if cue.flags & PK_CUE_PAUSE != 0 {
-            line.push('\u{2026}');
-        }
-        json_str(&mut s, &line);
         s.push_str("]}");
     }
     s.push_str(if cues.is_empty() { "]" } else { "\n  ]" });
 
+    // the speech of every chunk, a segment that meets two of them once
+    let mut speech: Vec<PkSeg> = Vec::new();
+    for sg in t.chunks.iter().flat_map(|c| &c.speech) {
+        if speech.last().is_none_or(|last| sg.start >= last.end) {
+            speech.push(*sg);
+        }
+    }
+    let marks = ffi::marks(&words, &speech, m.rate, lang.as_deref())?;
+    s.push_str(",\n  \"marks\": [");
+    for (i, mk) in marks.iter().enumerate() {
+        s.push_str(if i > 0 {
+            ",\n    {\"start\": "
+        } else {
+            "\n    {\"start\": "
+        });
+        time_ms(&mut s, mk.start);
+        s.push_str(", \"end\": ");
+        time_ms(&mut s, mk.end);
+        s.push_str(", \"kinds\": [");
+        let kinds: Vec<&str> = ["\"gap\"", "\"sparse\"", "\"loop\""]
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| mk.kinds & (1 << k) != 0)
+            .map(|(_, name)| *name)
+            .collect();
+        s.push_str(&kinds.join(", "));
+        s.push_str("], \"unheard\": ");
+        time_ms(&mut s, mk.unheard);
+        s.push('}');
+    }
+    s.push_str(if marks.is_empty() { "]" } else { "\n  ]" });
+
+    let rate = m.rate as f64;
     let mut first_word = 0;
     for (k, c) in t.chunks.iter().enumerate() {
         s.push_str(if k > 0 { ",\n" } else { ",\n  \"chunks\": [\n" });
+        let end = c.at.end as f64 / rate;
         s.push_str("    {\"start\": ");
-        time(&mut s, c.start);
+        time(&mut s, c.at.start as f64 / rate);
         s.push_str(", \"end\": ");
-        time(&mut s, c.end);
+        time(&mut s, end);
         s.push_str(", \"gap\": "); // the silence to the next
         match t.chunks.get(k + 1) {
-            Some(next) => time(&mut s, next.start - c.end),
+            Some(next) => time(&mut s, next.at.start as f64 / rate - end),
             None => s.push_str("null"),
         }
         let _ = write!(
@@ -428,14 +515,14 @@ pub fn pktito_json(t: &Transcript) -> Option<String> {
             let _ = write!(s, ", \"retried\": {}", c.retried);
         }
         s.push_str(", \"tokens\": [");
-        for (i, tk) in c.tokens.iter().enumerate() {
+        for (i, tk) in c.toks.iter().enumerate() {
             s.push_str(if i > 0 { ", " } else { "" });
-            let _ = write!(s, "{{\"id\": {}, \"piece\": ", tk.id);
-            json_str(&mut s, &tk.piece);
+            let _ = write!(s, "{{\"id\": {}, ", tk.id);
+            piece(&mut s, &m.piece(tk.id));
             s.push_str(", \"start\": ");
-            time(&mut s, tk.start);
+            time_ms(&mut s, ms_of(c.at.start + tk.start as i64, m.rate));
             s.push_str(", \"end\": ");
-            time(&mut s, tk.end);
+            time_ms(&mut s, ms_of(c.at.start + tk.end as i64, m.rate));
             s.push('}');
         }
         s.push_str("]}");
@@ -445,6 +532,26 @@ pub fn pktito_json(t: &Transcript) -> Option<String> {
     }
     s.push_str("\n}\n");
     Some(s)
+}
+
+/// A cue's lines, as the SRT has them: its words, a space before each that
+/// is not glued, the second line from line2, and an ellipsis after a cue
+/// cut at a pause in mid-sentence
+fn lines(words: &[TWord], cue: &ffi::PkCue) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for i in cue.first..cue.first + cue.n {
+        let w = &words[i as usize];
+        if i > cue.first && i == cue.line2 {
+            out.push(String::new());
+        } else if i > cue.first && !w.glued {
+            out.last_mut().unwrap().push(' ');
+        }
+        out.last_mut().unwrap().push_str(&w.str());
+    }
+    if cue.flags & PK_CUE_PAUSE != 0 {
+        out.last_mut().unwrap().push('\u{2026}');
+    }
+    out
 }
 
 fn sub_time(s: &mut String, ms: i64, sep: char) {
@@ -461,7 +568,8 @@ fn sub_time(s: &mut String, ms: i64, sep: char) {
 /// pktito-c --srt or --vtt: pk_captions' cues of every word. None if
 /// memory runs out.
 pub fn subtitles(t: &Transcript, vtt: bool) -> Option<String> {
-    let (cues, words) = cues(t)?;
+    let words = t.cap_words();
+    let cues = ffi::captions(&words, t.language().as_deref(), media_end(t))?;
     let sep = if vtt { '.' } else { ',' };
     let mut s = String::from(if vtt { "WEBVTT\n\n" } else { "" });
     for (k, cue) in cues.iter().enumerate() {
@@ -470,27 +578,19 @@ pub fn subtitles(t: &Transcript, vtt: bool) -> Option<String> {
         s.push_str(" --> ");
         sub_time(&mut s, cue.end, sep);
         s.push('\n');
-        for i in cue.first..cue.first + cue.n {
-            if i > cue.first {
-                s.push(if i == cue.line2 { '\n' } else { ' ' });
-            }
-            let w = &words[i as usize].text;
-            if vtt {
-                // WebVTT reads & < > as markup
-                s.push_str(
-                    &w.replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;"),
-                );
-            } else {
-                s.push_str(w);
-            }
-        }
-        s.push_str(if cue.flags & PK_CUE_PAUSE != 0 {
-            "\u{2026}\n\n"
+        let text = lines(&words, cue).join("\n");
+        if vtt {
+            // WebVTT reads & < > as markup
+            s.push_str(
+                &text
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;"),
+            );
         } else {
-            "\n\n"
-        });
+            s.push_str(&text);
+        }
+        s.push_str("\n\n");
     }
     Some(s)
 }
@@ -500,9 +600,11 @@ pub fn json(t: &Transcript) -> Option<Value> {
     Some(json!({ "text": t.text()? }))
 }
 
-/// The English names OpenAI's verbose_json gives the languages
+/// The English names OpenAI's verbose_json gives the languages: Whisper's,
+/// for every language a model here writes
 fn language_name(code: &str) -> &str {
     match code {
+        "ar" => "arabic",
         "bg" => "bulgarian",
         "cs" => "czech",
         "da" => "danish",
@@ -516,6 +618,8 @@ fn language_name(code: &str) -> &str {
         "hr" => "croatian",
         "hu" => "hungarian",
         "it" => "italian",
+        "ja" => "japanese",
+        "ko" => "korean",
         "lt" => "lithuanian",
         "lv" => "latvian",
         "mt" => "maltese",
@@ -528,6 +632,8 @@ fn language_name(code: &str) -> &str {
         "sl" => "slovenian",
         "sv" => "swedish",
         "uk" => "ukrainian",
+        "vi" => "vietnamese",
+        "zh" => "chinese",
         other => other,
     }
 }
@@ -539,9 +645,11 @@ fn round(x: f64, places: i32) -> f64 {
 }
 
 /// OpenAI's verbose_json: segments (the sentences), words, or both, as
-/// timestamp_granularities asks. The fields a transducer has no counterpart
-/// for (Whisper's avg_logprob, compression_ratio, no_speech_prob, seek,
-/// temperature) are left out, not made up. None if memory runs out.
+/// timestamp_granularities asks. A segment's times are its first word's
+/// start and its last word's end, as pktito_json's are, and its tokens its
+/// words'. The fields a model here has no counterpart for (Whisper's
+/// avg_logprob, compression_ratio, no_speech_prob, seek, temperature) are
+/// left out, not made up. None if memory runs out.
 pub fn verbose_json(t: &Transcript, segments: bool, words: bool) -> Option<Value> {
     let language = t.language();
     let sentences = t.sentences()?;
@@ -551,19 +659,19 @@ pub fn verbose_json(t: &Transcript, segments: bool, words: bool) -> Option<Value
         "duration": round(t.seconds(), 3),
         "text": text_of(&sentences),
     });
+    let seconds = |ms: i64| round(ms as f64 / 1000.0, 3);
     if segments {
-        let toks: Vec<&Token> = t.chunks.iter().flat_map(|c| c.tokens.iter()).collect();
         let segs: Vec<Value> = sentences
             .iter()
             .enumerate()
             .map(|(id, s)| {
-                let toks = &toks[s.toks.clone()];
+                let w = &s.words;
                 json!({
                     "id": id,
-                    "start": round(toks[0].start, 3),
-                    "end": round(toks[toks.len() - 1].end, 3),
+                    "start": seconds(w.first().map_or(0, |w| w.tw.start)),
+                    "end": seconds(w.last().map_or(0, |w| w.wend)),
                     "text": s.text,
-                    "tokens": toks.iter().map(|tk| tk.id).collect::<Vec<_>>(),
+                    "tokens": w.iter().flat_map(|w| w.ids.iter().copied()).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -572,7 +680,7 @@ pub fn verbose_json(t: &Transcript, segments: bool, words: bool) -> Option<Value
     if words {
         let ws: Vec<Value> = t
             .words()
-            .map(|w| json!({ "word": w.text, "start": round(w.start, 3), "end": round(w.end, 3) }))
+            .map(|w| json!({ "word": w.tw.str(), "start": seconds(w.tw.start), "end": seconds(w.wend) }))
             .collect();
         v["words"] = Value::Array(ws);
     }
@@ -608,5 +716,27 @@ mod tests {
         let mut s = String::new();
         json_str(&mut s, "a\"b\\c\n\t\u{1}\u{7f}é…");
         assert_eq!(s, "\"a\\\"b\\\\c\\n\\t\\u0001\u{7f}é…\"");
+    }
+
+    /// A piece that is whole characters is text; a byte of a kana's three
+    /// (a Cohere model's 0xE3) is bytes, in hex
+    #[test]
+    fn a_piece_is_text_or_bytes_as_pktito_c_writes_it() {
+        let of = |p: &[u8]| {
+            let mut s = String::new();
+            piece(&mut s, p);
+            s
+        };
+        assert_eq!(of("\u{2581}the".as_bytes()), "\"piece\": \"\u{2581}the\"");
+        assert_eq!(of("の".as_bytes()), "\"piece\": \"の\"");
+        assert_eq!(of(&[0xE3]), "\"bytes\": \"e3\"");
+        assert_eq!(of(&[0x81, 0xAE]), "\"bytes\": \"81ae\"");
+    }
+
+    #[test]
+    fn ms_are_pk_twords() {
+        assert_eq!(ms_of(1280, 16000), 80);
+        assert_eq!(ms_of(8, 16000), 1); // 0.5 ms: a half up
+        assert_eq!(ms_of(7, 16000), 0);
     }
 }

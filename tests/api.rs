@@ -1,7 +1,9 @@
 //! The HTTP side, a request at a time: each answer is pktito-c's for the
 //! same recording - pktito_json its --json byte for byte (libpktito's
-//! tests/data/test.v2.json and the rest), srt and vtt its --srt and --vtt,
-//! the VAD its segments - and OpenAI's formats carry the same text.
+//! tests/data/test.cohere-nano.json, test.v2.json and the rest), srt and
+//! vtt its --srt and --vtt, the VAD its segments - and OpenAI's formats
+//! carry the same text. Every model the tree has is heard: Cohere's nano,
+//! and Parakeet v2 and v3.
 
 mod common;
 
@@ -10,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use pktito_server::api::{self, Server};
-use pktito_server::ffi::Model;
+use pktito_server::ffi::{self, Model};
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -117,12 +119,22 @@ fn parting(got: &[u8], want: &[u8]) -> String {
     )
 }
 
+/// pktito_json of test.wav is tests/data's document for the model, less
+/// its "engine" line, and that line is this libpktito's version; and it is
+/// pktito-c --cpu --json's, byte for byte, the engine line and all
 #[tokio::test]
 async fn pktito_json_is_pktito_cs_byte_for_byte() {
     let wav = common::data("test.wav");
-    for v in ["v2", "v3"] {
+    let engine = format!("  \"engine\": {{\"version\": \"{}\"}},\n", ffi::version());
+    for v in ["nano", "v2", "v3"] {
         let Some(m) = common::model(v) else { continue };
-        for fast in [false, true] {
+        // the fast mode is Parakeet's encoder's alone
+        let modes: &[bool] = if m.caps.fast_mode {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &fast in modes {
             let app = app(vec![m.clone()], fast, None);
             let fields: [(&str, &[u8]); 3] = [
                 ("file", &wav),
@@ -132,14 +144,83 @@ async fn pktito_json_is_pktito_cs_byte_for_byte() {
             let (status, ctype, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
             assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
             assert_eq!(ctype, "application/json");
-            let want = common::data(&format!("test.{v}{}.json", if fast { ".fast" } else { "" }));
+            let mode = if fast { " fast" } else { "" };
+            let want = common::test_json(v, fast);
+            let got = common::doc(&body);
+            assert!(got == want, "{v}{mode}: {}", parting(&got, &want));
             assert!(
-                body == want,
-                "{v}{}: {}",
-                if fast { " fast" } else { "" },
-                parting(&body, &want)
+                String::from_utf8_lossy(&body).contains(&engine),
+                "{v}{mode}: no {engine}"
             );
+            let path = common::model_path(v);
+            let mut args = vec!["-t", "4", "--json", "-m", path.to_str().unwrap()];
+            if fast {
+                args.push("--fast");
+            }
+            args.push("tests/data/test.wav");
+            let want = common::cli(&args);
+            assert!(body == want, "{v}{mode}: {}", parting(&body, &want));
         }
+    }
+}
+
+/// libpktito's tiny Cohere model, random weights: its words are control
+/// characters and pieces of characters, each written as pktito-c writes it
+/// (tests/data/test.tiny-cohere.json), "bytes" for a piece that is no text
+/// alone
+#[tokio::test]
+async fn a_tiny_cohere_models_odd_text_is_pktito_cs() {
+    let path = common::libpktito().join("tests/data/tiny-cohere.pkf");
+    let Ok(m) = Model::load(&path) else { return };
+    let app = app(vec![Arc::new(m)], false, None);
+    let wav = common::data("test.wav");
+    let fields: [(&str, &[u8]); 2] = [("file", &wav), ("response_format", b"pktito_json")];
+    let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let got = common::doc(&body);
+    let want = common::data("test.tiny-cohere.json");
+    assert!(String::from_utf8_lossy(&want).contains("\"bytes\": "));
+    assert!(got == want, "{}", parting(&got, &want));
+}
+
+/// A Cohere model is told the language: pktito-c --language's document,
+/// the language asked under "asked"; a Parakeet model is not, and the
+/// language is its transcript's alone, as pktito-c's --language is where it
+/// chose the model
+#[tokio::test]
+async fn the_language_is_asked_of_a_model_that_takes_one() {
+    let wav = common::data("test.wav");
+    for v in ["nano", "v2"] {
+        let Some(m) = common::model(v) else { continue };
+        let app = app(vec![m.clone()], false, None);
+        let fields: [(&str, &[u8]); 4] = [
+            ("file", &wav),
+            ("model", m.name.as_bytes()),
+            ("language", b"en-US"),
+            ("response_format", b"pktito_json"),
+        ];
+        let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let doc = json(&body);
+        assert_eq!(doc["language"], "en", "{v}");
+        if !m.caps.takes_language {
+            assert_eq!(doc["asked"]["language"], Value::Null, "{v}");
+            assert!(common::doc(&body) == common::test_json(v, false), "{v}");
+            continue;
+        }
+        assert_eq!(doc["asked"]["language"], "en", "{v}");
+        let path = common::model_path(v);
+        let want = common::cli(&[
+            "-t",
+            "4",
+            "--json",
+            "--language",
+            "en",
+            "-m",
+            path.to_str().unwrap(),
+            "tests/data/test.wav",
+        ]);
+        assert!(body == want, "{v}: {}", parting(&body, &want));
     }
 }
 
@@ -199,7 +280,7 @@ async fn another_rate_and_two_channels_are_pktito_cs() {
 #[tokio::test]
 async fn subtitles_are_pktito_cs() {
     let wav = common::data("test.wav");
-    for v in ["v2", "v3"] {
+    for v in ["nano", "v2", "v3"] {
         let Some(m) = common::model(v) else { continue };
         let path = common::model_path(v);
         let app = app(vec![m.clone()], false, None);
@@ -241,7 +322,7 @@ async fn openais_formats_carry_pktito_cs_text() {
     let Some(m) = common::model("v2") else { return };
     let wav = common::data("test.wav");
     let text = cli_text("v2");
-    let cli = json(&common::data("test.v2.json"));
+    let cli = json(&common::test_json("v2", false));
     let app = app(vec![m.clone()], false, None);
 
     let fields: [(&str, &[u8]); 2] = [("file", &wav), ("model", b"whisper-1")];
@@ -317,8 +398,8 @@ async fn openais_formats_carry_pktito_cs_text() {
 async fn a_stream_is_the_text_sentence_by_sentence() {
     let wav = common::data("test.wav");
     let mut app = None;
-    // the multilingual model's sentences wait on its language as pktito-c's do
-    for v in ["v2", "v3"] {
+    // the multilingual models' sentences wait on their language as pktito-c's do
+    for v in ["nano", "v2", "v3"] {
         let Some(m) = common::model(v) else { continue };
         let a = app.insert(self::app(vec![m.clone()], false, None));
         let text = cli_text(v);
@@ -467,6 +548,70 @@ async fn errors_are_openais() {
     }
 }
 
+/// What a model cannot be asked is refused, never passed over: a language
+/// it does not write, and the context past a cut where it has none (a
+/// Cohere model's chunks are cut where Silero hears silence, and carry no
+/// context); with two models, a request that names none goes to the first
+/// that writes its language
+#[tokio::test]
+async fn what_a_model_cannot_take_is_refused() {
+    let (Some(nano), Some(v2)) = (common::model("nano"), common::model("v2")) else {
+        return;
+    };
+    assert!(!nano.caps.context && nano.caps.takes_language && !v2.caps.takes_language);
+    let wav = common::data("test.wav");
+    let app = app(vec![v2.clone(), nano.clone()], false, None);
+    type Fields<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: [(Fields, &str); 3] = [
+        (
+            &[
+                ("file", &wav),
+                ("model", nano.name.as_bytes()),
+                ("context", b"true"),
+            ],
+            "context",
+        ),
+        (
+            &[
+                ("file", &wav),
+                ("model", nano.name.as_bytes()),
+                ("language", b"fi"),
+            ],
+            "language",
+        ),
+        (&[("file", &wav), ("language", b"xx")], "language"),
+    ];
+    for (fields, param) in cases {
+        let (status, _, body) = post(&app, "/v1/audio/transcriptions", fields, None).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{param}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(json(&body)["error"]["param"], param);
+    }
+    // context false is the model's own; German goes to nano, v2 writing
+    // English alone
+    let fields: [(&str, &[u8]); 4] = [
+        ("file", &wav),
+        ("context", b"false"),
+        ("language", b"de"),
+        ("response_format", b"pktito_json"),
+    ];
+    let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let doc = json(&body);
+    assert_eq!(
+        (
+            doc["models"]["recognizer"]["name"].as_str(),
+            doc["asked"]["language"].as_str(),
+            doc["asked"]["context_cut"].as_bool()
+        ),
+        (Some(nano.name.as_str()), Some("de"), Some(false))
+    );
+}
+
 /// A metrics page's samples, each line not a comment checked against the
 /// format: a name, its labels, a number
 fn samples(page: &str) -> Vec<(String, f64)> {
@@ -517,9 +662,10 @@ async fn the_checks_need_no_key_and_count_what_was_done() {
         (
             h["status"].as_str(),
             h["workers"].as_u64(),
-            h["workers_failed"].as_u64()
+            h["workers_failed"].as_u64(),
+            h["gpu"].as_bool()
         ),
-        (Some("ok"), Some(2), Some(0))
+        (Some("ok"), Some(2), Some(0), Some(false))
     );
     assert_eq!(
         (h["requests"].as_u64(), h["max_requests"].as_u64()),
@@ -656,7 +802,7 @@ async fn other_formats_through_ffmpeg() {
         },
         64 << 20,
     );
-    let want = common::data("test.v2.json");
+    let want = common::test_json("v2", false);
     let pktito_json = |file: &[u8]| -> Vec<(String, Vec<u8>)> {
         vec![
             ("file".into(), file.to_vec()),
@@ -676,7 +822,8 @@ async fn other_formats_through_ffmpeg() {
     if let Some(flac) = common::transcode(&ff, &["-c:a", "flac"], "t.flac") {
         let (status, _, body) = send(pktito_json(&flac)).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        assert!(body == want, "{}", parting(&body, &want));
+        let got = common::doc(&body);
+        assert!(got == want, "{}", parting(&got, &want));
     }
     for (args, name) in [
         (&["-c:a", "aac", "-b:a", "64k"][..], "t.m4a"),
@@ -712,7 +859,8 @@ async fn other_formats_through_ffmpeg() {
         .contains("ffmpeg"));
     let (status, _, body) = send(pktito_json(&common::data("test.wav"))).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body == want, "{}", parting(&body, &want));
+    let got = common::doc(&body);
+    assert!(got == want, "{}", parting(&got, &want));
 
     let short = common::engine_ffmpeg(vec![m], ff.clone(), 30.0);
     let app = api::router(

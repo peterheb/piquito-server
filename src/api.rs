@@ -9,7 +9,7 @@
 //! it is, never what a request sent.
 
 use crate::engine::{Busy, Engine, Event, Failure, Health, Task};
-use crate::ffi::{self, Model};
+use crate::ffi::{self, Device, Model, Opts};
 use crate::format::{self, Heard, Transcript};
 use crate::metrics::{self, Http};
 use crate::serve::Stalled;
@@ -23,7 +23,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
@@ -204,8 +203,18 @@ fn authorize(app: &Server, headers: &HeaderMap) -> Result<(), ApiError> {
     })
 }
 
+/// What a request asks of the transcription, beside its file and format
+#[derive(Default)]
+struct Asked {
+    language: Option<String>,
+    /// Piquito's own: pktito-c's --no-retry and --no-context, as false
+    retry: Option<bool>,
+    context: Option<bool>,
+}
+
 /// A request's form. prompt and temperature, Whisper's, are read and left:
-/// a transducer has nothing they set.
+/// no model here takes words to expect (pk_model_caps' takes_context) or
+/// samples its output.
 #[derive(Default)]
 struct Form {
     /// The upload, in a scratch file (src/scratch.rs)
@@ -213,13 +222,10 @@ struct Form {
     /// Its name as the client gave it, for pktito_json's "file"
     file_name: Option<String>,
     model: String,
-    language: Option<String>,
+    asked: Asked,
     response_format: Option<String>,
     granularities: Vec<String>,
     stream: bool,
-    /// pktito's own: pktito-c's --no-retry and --no-context, as false
-    retry: Option<bool>,
-    context: Option<bool>,
 }
 
 fn boolean(param: &'static str, s: &str) -> Result<bool, ApiError> {
@@ -263,14 +269,14 @@ async fn form(mut mp: Multipart) -> Result<Form, ApiError> {
                 f.file = Some(upload(field).await?)
             }
             "model" => f.model = field.text().await?.trim().to_string(),
-            "language" => f.language = language(&field.text().await?),
+            "language" => f.asked.language = language(&field.text().await?),
             "response_format" => f.response_format = Some(field.text().await?.trim().to_string()),
             "timestamp_granularities[]" | "timestamp_granularities" => {
                 f.granularities.push(field.text().await?.trim().to_string())
             }
             "stream" => f.stream = boolean("stream", &field.text().await?)?,
-            "retry" => f.retry = Some(boolean("retry", &field.text().await?)?),
-            "context" => f.context = Some(boolean("context", &field.text().await?)?),
+            "retry" => f.asked.retry = Some(boolean("retry", &field.text().await?)?),
+            "context" => f.asked.context = Some(boolean("context", &field.text().await?)?),
             _ => {}
         }
     }
@@ -296,13 +302,7 @@ async fn upload(mut field: Field<'_>) -> Result<std::fs::File, ApiError> {
 fn pick(app: &Server, name: &str, language: Option<&str>) -> Result<usize, ApiError> {
     let models = app.engine.models();
     if let Some(i) = models.iter().position(|m| m.name == name) {
-        return match language {
-            Some(l) if !models[i].writes(l) => Err(ApiError::invalid(
-                "language",
-                format!("{name} writes {}, not {l}", models[i].languages.join(" ")),
-            )),
-            _ => Ok(i),
-        };
+        return Ok(i);
     }
     match language {
         None => Ok(0),
@@ -311,6 +311,50 @@ fn pick(app: &Server, name: &str, language: Option<&str>) -> Result<usize, ApiEr
             .position(|m| m.writes(l))
             .ok_or_else(|| ApiError::invalid("language", format!("no model here writes {l}"))),
     }
+}
+
+/// What a request asks of model m (pktito-c's transcribe_opts_of): the
+/// model's own transcription (pk_transcribe_defaults), the request's
+/// language told to a model that takes one, and its retry and context
+/// where it gave them. The language must be one the model writes; a model
+/// not told one (Parakeet writes what it hears) still has it as the
+/// transcript's, for its sentences' and captions' rules, as pktito-c's
+/// --language is where it chose the model. What a model cannot take is
+/// refused with why, never passed over.
+fn opts_of(m: &Model, f: &Asked) -> Result<Opts, ApiError> {
+    let mut o = m.defaults();
+    if let Some(l) = &f.language {
+        if !m.writes(l) {
+            return Err(ApiError::invalid(
+                "language",
+                format!("{} writes {}, not {l}", m.name, m.languages.join(" ")),
+            ));
+        }
+        if m.caps.takes_language {
+            o.ask.language = Some(l.clone());
+            m.check(&o.ask)
+                .map_err(|why| ApiError::invalid("language", why))?;
+        }
+    }
+    if let Some(r) = f.retry {
+        if r && !m.caps.retry {
+            return Err(ApiError::invalid(
+                "retry",
+                format!("{} has no retry of speech it wrote nothing for", m.name),
+            ));
+        }
+        o.retry = r;
+    }
+    if let Some(c) = f.context {
+        if c && !m.caps.context {
+            return Err(ApiError::invalid(
+                "context",
+                format!("{} has no context past a cut in mid-sentence", m.name),
+            ));
+        }
+        o.context = c;
+    }
+    Ok(o)
 }
 
 /// A transcription's chunks as they come, to its end
@@ -362,8 +406,12 @@ enum Streaming {
 /// stream=true: the sentences each chunk ends, in order, as OpenAI's
 /// transcript.text.delta events, and those the recording's end ends; then
 /// transcript.text.done with the whole
-fn stream(m: Arc<Model>, rx: UnboundedReceiver<Event>) -> Response {
-    let start = Streaming::Hearing(rx, String::new(), format::Sentences::new(&m));
+fn stream(m: Arc<Model>, language: Option<String>, rx: UnboundedReceiver<Event>) -> Response {
+    let start = Streaming::Hearing(
+        rx,
+        String::new(),
+        format::Sentences::new(&m, language.as_deref()),
+    );
     let events = futures::stream::unfold(Some(start), move |st| {
         let m = m.clone();
         async move {
@@ -375,7 +423,7 @@ fn stream(m: Arc<Model>, rx: UnboundedReceiver<Event>) -> Response {
             let last = loop {
                 match rx.recv().await {
                     Some(Event::Chunk(c)) => {
-                        let Some(ended) = sentences.add(&m, &format::heard(&m, &c)) else {
+                        let Some(ended) = sentences.add(&format::heard(&m, &c)) else {
                             break no_memory();
                         };
                         if ended.is_empty() {
@@ -386,7 +434,7 @@ fn stream(m: Arc<Model>, rx: UnboundedReceiver<Event>) -> Response {
                     }
                     Some(Event::Planned { .. }) => continue,
                     Some(Event::Done) => {
-                        let Some(ended) = sentences.finish(&m) else {
+                        let Some(ended) = sentences.finish() else {
                             break no_memory();
                         };
                         let e = (!ended.is_empty()).then(|| delta(&mut text, &ended));
@@ -449,21 +497,15 @@ async fn transcriptions(
     }
     let file_name = base_name(f.file_name.as_deref());
     let file = f.file.ok_or_else(|| ApiError::invalid("file", "no file"))?;
-    let i = pick(&app, &f.model, f.language.as_deref())?;
+    let i = pick(&app, &f.model, f.asked.language.as_deref())?;
     let m = app.engine.models()[i].clone();
-    let mut o = ffi::transcribe_defaults();
-    if let Some(r) = f.retry {
-        o.retry = r as c_int;
-    }
-    if let Some(c) = f.context {
-        o.context = c as c_int;
-    }
+    let o = opts_of(&m, &f.asked)?;
     let t0 = Instant::now();
-    let mut rx = slot.submit(i, file, Task::Transcribe(o));
+    let mut rx = slot.submit(i, file, Task::Transcribe(o.clone()));
     if f.stream {
         // An upload that is not audio is an error before the stream, not in it
         return match rx.recv().await {
-            Some(Event::Planned { .. }) => Ok(stream(m, rx)),
+            Some(Event::Planned { .. }) => Ok(stream(m, f.asked.language, rx)),
             Some(Event::Failed(f)) => Err(f.into()),
             _ => Err(ApiError::internal("the request was dropped")),
         };
@@ -474,6 +516,8 @@ async fn transcriptions(
         fast: app.engine.fast(),
         file: file_name,
         samples,
+        opts: o,
+        language: f.asked.language,
         chunks,
     };
     let took = t0.elapsed().as_secs_f64();
@@ -599,6 +643,7 @@ async fn health(State(app): State<App>) -> (StatusCode, Json<Value>) {
         "requests": app.engine.requests(),
         "max_requests": app.engine.max_requests(),
         "fast": app.engine.fast(),
+        "gpu": app.engine.device() == Device::Gpu,
         "backend": backend,
         "compiler": compiler,
     });
