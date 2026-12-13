@@ -24,5 +24,8 @@ SOFTWARE.
 
 A pktito-server binary holds libpktito, linked statically: its code is MIT,
 and its LICENSE also covers Silero VAD's port (MIT, Copyright (c) 2020-present
-Silero Team) and the model files, which are NVIDIA's weights under CC-BY-4.0
-and are not covered by the license above.
+Silero Team). The model files the server loads are not covered by the license
+above. Each carries its own licence and notices in its metadata: Cohere
+Transcribe 2 (nano and 2B) is Cohere's, under Apache-2.0; Parakeet Ultra
+(Moondream's) and Parakeet TDT 0.6B v2 and v3 (NVIDIA's) are under CC-BY-4.0;
+and Silero VAD, inside each file, is MIT.

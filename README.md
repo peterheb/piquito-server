@@ -1,0 +1,89 @@
+# pktito-server
+
+pktito-server is a speech-to-text server that speaks OpenAI's transcription
+API (`POST /v1/audio/transcriptions`), so a program written for OpenAI's
+API can transcribe on your own machine instead. It runs the speech
+recognizers that Piquito runs, through libpktito, on the CPU, with no
+network needed (`--gpu` uses a Vulkan GPU on Linux instead). Each answer
+carries the transcript that libpktito's command-line program, `pktito-c`,
+gives the same recording, and its JSON is pktito-c's byte for byte.
+
+It is free and open source, under the MIT license, and runs on Linux and
+macOS.
+
+## Build
+
+It builds against a libpktito 1.x tree beside it:
+
+```sh
+git clone https://github.com/peterheb/libpktito
+git clone https://github.com/peterheb/pktito-server
+make -C libpktito libpktito.a
+cd pktito-server && cargo build --release      # PKTITO_DIR=... for a tree elsewhere
+```
+
+Or run it in Docker, as DOCKER.md describes.
+
+## Run
+
+Fetch a model and serve it:
+
+```sh
+curl -fL -o cohere-transcribe-2.0-nano.pkf \
+    https://models.pktito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
+target/release/pktito-server -m cohere-transcribe-2.0-nano.pkf -t 8
+curl -s -F file=@talk.wav localhost:8000/v1/audio/transcriptions
+```
+
+`-m` may be given more than once to serve several models, and `-t` sets how
+many threads it uses. `--help` lists the rest. The server listens on
+127.0.0.1:8000 unless `-l` says otherwise, and `--api-key` requires a key.
+
+## The API
+
+- `POST /v1/audio/transcriptions` takes OpenAI's form: `file`, `model`,
+  `language`, `response_format` (`json`, `text`, `srt`, `vtt`,
+  `verbose_json`, or `pktito_json` for Piquito's own JSON with every word's
+  time), `timestamp_granularities[]` and `stream`.
+- `GET /v1/models` lists the models it serves.
+- `POST /v1/audio/vad` gives the stretches of speech in a recording.
+- `/health`, `/ping`, `/version` and `/metrics` (Prometheus) are for
+  monitoring.
+
+WAV and AIFF are read directly. Other formats need an ffmpeg, given with
+`--ffmpeg PATH`. With OpenAI's Python client:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="KEY")
+with open("talk.wav", "rb") as f:
+    print(client.audio.transcriptions.create(model="cohere-transcribe-2.0-nano", file=f).text)
+```
+
+## Models
+
+https://pktito.net/docs/models lists every model with its SHA-256.
+
+| model                       | file                              | languages                                        |
+| --------------------------- | --------------------------------- | ------------------------------------------------ |
+| Cohere Transcribe 2 nano    | cohere-transcribe-2.0-nano.pkf    | 14, Chinese, Japanese, Korean, Arabic among them |
+| Cohere Transcribe 2 (2B)    | cohere-transcribe-2.0.pkf         | the same 14, more accurate and slower            |
+| Parakeet Ultra              | parakeet-ultra.pkf                | 25 European languages                            |
+| Parakeet TDT 0.6B v2 and v3 | parakeet-tdt-0.6b-v2.pkf, -v3.pkf | English (v2), 25 European languages (v3)         |
+
+Start with nano, or Parakeet Ultra for a European language nano does not
+cover. Tell a Cohere model the language with the request's `language`
+field; Parakeet finds the language itself.
+
+## More
+
+- [AGENT_NOTES.md](AGENT_NOTES.md): how the server works and the
+  measurements behind its defaults, for contributors and agents.
+- [DOCKER.md](DOCKER.md): running it in a container.
+
+## License
+
+The code is MIT (LICENSE). Each model file has its own licence: Cohere
+Transcribe 2 is Cohere's, under Apache-2.0; Parakeet Ultra and Parakeet v2
+and v3 are under CC-BY-4.0.

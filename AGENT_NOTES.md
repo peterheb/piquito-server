@@ -1,47 +1,61 @@
-# pktito-server
+# pktito-server: design and measurements
 
-OpenAI's speech-to-text API (`POST /v1/audio/transcriptions`) over
-libpktito: NVIDIA's Parakeet TDT
-0.6B v2 (English) and v3 (25 European languages) on the CPU. It is meant for
-a machine with other work to do, an LLM beside it, say. The server takes the
-share of the cores it is given, and requests share that between them. Each
-request's answer is the transcript `pktito-c` gives the same recording:
-its `--json` byte for byte, and its text in OpenAI's formats.
+This file is for agents and contributors: how the server works, why, and
+the measurements behind its defaults. README.md is the short version.
 
-```
-$ pktito-server -m parakeet-tdt-0.6b-v3.pkf -t 8
-$ curl -s -F file=@talk.wav localhost:8000/v1/audio/transcriptions
-{"text":"And says, how do I get to Dublin? And the answer that comes back is, ..."}
-```
+pktito-server serves OpenAI's speech-to-text API
+(`POST /v1/audio/transcriptions`) over libpktito, the library behind
+Piquito, with the recognizers Piquito runs: Cohere Transcribe 2 (nano and
+the 2B) and Parakeet (Ultra, and TDT 0.6B v2 and v3). It is meant for a
+machine with other work to do, such as an LLM beside it: the server takes
+the share of the cores it is given, and its requests share that. Each
+answer is the transcript `pktito-c` gives the same recording, its `--json`
+byte for byte and its text in OpenAI's formats.
+
+Most measurements below were taken with Parakeet v2 on pktito-server 0.9.6
+to 0.9.8 against libpktito 0.9.x, and each gives its date. libpktito 1.0
+changed the interface and the kernels but not how the server deals jobs to
+workers, so the shapes of those results hold while their speeds are the
+older library's. Figures taken on 1.0.0-rc.1 say so.
 
 ## Build
 
-It needs libpktito 0.9.8, whose core/pktito.h has the step-wise
-transcription, `pk_steps`, over a recording read as a `pk_audio`, and
-`pk_sentences` and `pk_captions` as they take a diarizer's speakers (the
-server gives none):
+The server needs libpktito 1.x. build.rs reads `PKTITO_VERSION` from the
+tree's core/pktito.h and refuses another major version, whose structs of
+the same names would link and be read wrong.
 
 ```sh
 cd libpktito && make libpktito.a
 cd ../pktito-server && cargo build --release       # PKTITO_DIR=... for a tree not at ../libpktito
 ```
 
-It runs on Linux and macOS. Windows is not supported: the WAV reader takes
-an upload through `fmemopen`, which Windows does not have.
+src/ffi.rs mirrors core/pktito.h's structs field for field. tests/layout.rs
+asserts each struct's size and each field's offset, as Rust lays them out,
+in a C file compiled against the header, so a field the header adds, drops
+or moves fails the tests instead of corrupting what the server reads.
 
-DOCKER.md runs it in a container, from the image on GitHub's registry
-(linux/amd64 and linux/arm64) or one built here. The registry's is built
-by .github/workflows/image.yml, against the libpktito commit it names.
+- **Apple silicon:** libpktito's neon-sme backend (M4 and later) calls
+  compiler-rt's SME routines, `__arm_tpidr2_save` among them, which rustc's
+  link leaves out. build.rs links `libclang_rt.osx.a` from the runtime
+  folder of `$CC` (or `cc`), as pktito-app's build.rs does.
+- **Linux:** libpktito builds its Vulkan encoders (gpu/) by default and
+  opens the Vulkan loader with `dlopen`, so build.rs links `-ldl`.
+  `make VULKAN=0 libpktito.a` leaves gpu/ out.
+- **Windows** is not supported: the WAV reader takes an upload through
+  `fmemopen`, which Windows does not have.
+
+DOCKER.md runs the server in a container. The image on GitHub's registry
+(linux/amd64 and linux/arm64) is built by .github/workflows/image.yml,
+against the libpktito commit it names.
 
 ## Run
 
-A model is one of libpktito's `.pkf` files. https://pktito.net/docs/models
-links v2 and v3 on models.pktito.net, with their SHA-256s, and libpktito's
-README, "Then a model", makes them from NVIDIA's checkpoints.
+A model is one of libpktito's `.pkf` files: https://pktito.net/docs/models
+lists them on models.pktito.net with their SHA-256s.
 
 | option               |                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `-m FILE.pkf`        | model to serve (repeatable); the first is the default                                                  |
+| `-m FILE.pkf`        | a recognizer's model to serve (repeatable); the first is the default                                   |
 | `-t N`               | total threads (default: one per core); a multiple of 4 gives every worker 4                            |
 | `-w N`               | workers, the threads dealt among them (default: one per 4 threads); a worker hears one chunk at a time |
 | `-l ADDR`            | address to listen on (127.0.0.1:8000)                                                                  |
@@ -49,67 +63,127 @@ README, "Then a model", makes them from NVIDIA's checkpoints.
 | `--max-upload-mb MB` | largest upload (256)                                                                                   |
 | `--max-hours H`      | longest recording (4)                                                                                  |
 | `--max-requests N`   | most requests in progress (16); more get 503                                                           |
-| `--fast`             | up to 7% faster; transcripts may differ slightly                                                       |
-| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF (none: those alone); see "Audio"              |
-| `--no-idle-release`  | hold the workers' buffers from the start and when idle; see "When the server is idle"                  |
+| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")          |
+| `--fast`             | libpktito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                          |
+| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                     |
+| `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                     |
 
-`RUST_LOG=debug` says more. At `info`, each request logs its audio, its
-time and its speed.
+As with pktito-c, the server exits 2 for a command line it could act on on
+no machine, and 1 when it cannot start on this one. No option is accepted
+and then ignored.
+
+- **Exit 2:** an unknown option; `-t 0`; `-w` of 0 or more than the
+  threads; `--max-requests 0`, `--max-upload-mb 0`, `--max-hours` of 0 or
+  less; `--fast` with `--gpu`, or with a model that has no fast mode
+  (Cohere's).
+- **Exit 1:** a model that does not load, or is a diarizer's, an
+  embedder's or a slim file (its only encoder an NPU's); an ffmpeg that
+  does not run or is older than 6.0; an address that cannot be listened
+  on; with `--gpu`, a model no GPU here runs.
+
+`PKTITO_API_KEY` is the one environment variable that spells an option,
+since a key on the command line is visible to anyone who can list the
+machine's processes. `RUST_LOG=debug` says more; at `info`, each request
+logs its audio, its time and its speed.
+
+## The models
+
+The server serves recognizers, from their whole `.pkf` files. What a model
+can be asked comes from libpktito (`pk_model_caps`), never from its name:
+
+|                                      | Cohere Transcribe 2 (nano, 2B)         | Parakeet (Ultra, v2, v3) |
+| ------------------------------------ | -------------------------------------- | ------------------------ |
+| the language                         | told the request's                     | writes the one it hears  |
+| its chunks                           | 30 s (35 s at most)                    | 30.72 s                  |
+| retry of speech it wrote nothing for | yes, with its aligner (nano's has one) | yes                      |
+| context past a mid-sentence cut      | no                                     | yes                      |
+| fast mode                            | no                                     | yes                      |
+
+A request's `language` is normalized (`en-US` is `en`, `auto` none). The
+request gets the model it names, or for another name (an OpenAI client's
+`whisper-1`) the first model that writes that language, or the first of
+all. The language must be one the model writes, or the request is a 400.
+
+- **A Cohere model is told it**, as pktito-c's `--language` tells it.
+  `pk_asr_check`'s refusal is a 400, and `pktito_json`'s `asked.language`
+  records it.
+- **A Parakeet model is not told it.** It is still the transcript's
+  language, which sets the rules for its sentences and captions, and
+  `asked.language` is null, as when pktito-c's `--language` chose the
+  model. pktito-c refuses `--language` with an explicit Parakeet `-m`
+  (exit 2). The server accepts both, since OpenAI clients send both as a
+  matter of course.
+
+`retry` and `context` default to the model's own (`pk_transcribe_defaults`);
+true on a model without one (`context` on a Cohere model) is a 400.
+
+### Where it runs
+
+Every transcriber runs its encoder on the CPU unless `--gpu` is given. A
+libpktito transcriber starts in its auto mode, in which a build with Vulkan
+(the default on Linux) takes a GPU its probe finds faster. The CPU path is
+the reference, the same transcript to the byte on every machine, and a GPU
+gives one within about a word in a thousand of it (libpktito's README, "The
+models"). A server's transcripts should not change with the hardware it
+lands on, so it calls `pk_asr_set_gpu(a, 0)` on every transcriber.
+
+`--gpu` is the library's force mode (`pk_asr_set_gpu(a, 2)`), a GPU or
+nothing. Before it listens, the server opens every model's GPU encoder
+(`pk_asr_gpu_open`), and exits 1 with the library's reason if one does not
+open: on macOS, built without Vulkan; in a container without the GPU's
+Vulkan driver; or with `PKTITO_GPU=0`, which overrides every mode. A worker
+whose transcriber cannot open its GPU counts as failed in `/health`. When
+a GPU fails partway through a request, libpktito drops it from that
+transcriber and the CPU encodes the rest; the server then lets the
+transcriber go, so that the next job makes one that opens the GPU again or
+leaves the worker failed. This path has been checked only on macOS, where
+`--gpu` exits 1.
 
 ## How requests share the threads
 
 The `-t` threads are dealt among `-w` workers, by default a worker for
 every 4 threads, as libpktito's lanes take a transcriber's threads. Where
-they don't divide evenly, some workers have a thread more than the others:
-14 threads make 3 workers, of 5, 5 and 4. With `-w` given, the server says
-so as it starts. Each worker has a transcriber of its own for each model,
-and the model itself is shared.
+they don't divide evenly, some workers get a thread more: 14 threads make 3
+workers, of 5, 5 and 4. Each worker has a transcriber of its own for each
+model, and the model itself is shared.
 
 A request's work is a series of jobs:
 
 - **The plan.** The upload is decoded, then Silero's VAD runs over it and
-  the chunks are cut (`pk_steps_new`), on the threads of the worker that
-  takes the job.
-- **Its chunks.** Each chunk is a job, and so is each stretch that
-  libpktito's retry hears again (`pk_steps_job`). Each is heard with
-  `pk_asr_run` on whichever worker is free.
+  the chunks are cut (`pk_steps_new`), on the worker that takes the job.
+- **Its chunks.** Each chunk is a job, and so is each stretch libpktito's
+  retry hears again (`pk_steps_job`). Each is heard with `pk_asr_run` on
+  whichever worker is free, with what the request asked of the model
+  (`pk_ask`), and handed back with `pk_steps_put`.
 
 A free worker takes the next job of the request whose turn it is, and that
-request's turn goes to the back. So the requests share the workers a job at
-a time, a chunk of 30.72 s at most:
+request goes to the back. So requests share the workers a job, one chunk of
+about 30 s, at a time: a short request sent behind long ones waits for one
+chunk, and a request alone has every worker. Chunks finish in any order;
+`pk_steps_take` hands them back in order, with the bits `pk_asr_transcribe`
+gives. A recording's retries come one at a time, ahead of its next chunk,
+from a budget of 20% of its length (libpktito's core/transcribe.c,
+`RETRY_SHARE`).
 
-- A short request sent behind long ones waits for one chunk on a worker,
-  not for the long requests to finish.
-- A request alone has every worker, its chunks heard several at once, as
-  libpktito's lanes hear them.
+What this costs a request alone:
 
-Chunks finish in any order. `pk_steps_take` hands them back in order, and
-the transcript has the bits `pk_asr_transcribe` gives. A recording's
-retries come one at a time, ahead of its next chunk: each spends from the
-recording's budget for retries, 20% of its length (libpktito's README,
-"When the model drops speech").
-
-What this costs a request that is alone:
-
-- **A recording of one chunk** is heard on one worker's threads, not on
-  all of them.
-- **With `-w 1`**, a single worker with every thread, a one-chunk request
-  goes as fast as through `pktito-c`. A longer one is
-  then heard a chunk at a time, without the lanes `pktito-c` would hear it
-  in. The lanes ran AliceBench 1.22 times as fast on a 9950X's 16 threads
-  (libpktito's core/pktito.h). With workers of 4 threads, the default, a
-  long request's chunks spread over the workers much as `pktito-c`'s lanes
-  take them, a lane for each four threads.
-- **The plan** runs on one worker while the others wait. Its VAD is about
-  3.5% of a run: 0.007 s against 0.195 s on test.wav on a 9950X
-  (libpktito's backend/avx2/CLIMB.md, 2026-11-02).
+- **A recording of one chunk** is heard on one worker's threads.
+- **With `-w 1`**, one worker with every thread, a one-chunk request goes
+  as fast as through `pktito-c`, but a longer one is heard a chunk at a
+  time, without the lanes, which ran AliceBench 1.22 times as fast on a
+  9950X's 16 threads (libpktito's core/pktito.h). With workers of 4
+  threads, a long request's chunks spread over the workers much as
+  `pktito-c`'s lanes take them.
+- **The plan** runs on one worker while the others wait. Its VAD was about
+  3.5% of a run, 0.007 s of 0.195 s on test.wav on a 9950X (libpktito's
+  backend/avx2/CLIMB.md, 2026-11-02).
 
 ### On a GB10
 
-These were measured on a DGX Spark's GB10 (10 Cortex-X925, 10 Cortex-A725)
-on 2026-11-03, with its LLM stopped: `-t 20`, the v2 model, libpktito's
-neon-sve backend, gcc 13.3.0. AliceBench chapters 1 to 8 were sent at once,
-two rounds each. x is the audio's length over the batch's wall time:
+A DGX Spark's GB10 (10 Cortex-X925, 10 Cortex-A725), 2026-11-03, its LLM
+stopped: `-t 20`, v2, libpktito 0.9.x's neon-sve backend, gcc 13.3.0.
+AliceBench chapters 1 to 8 sent at once, two rounds each; x is the audio's
+length over the batch's wall time:
 
 | `-w` | threads each | 1 request | 2        | 4        | 8        | a 60 s request behind 4 chapters |
 | ---- | ------------ | --------- | -------- | -------- | -------- | -------------------------------- |
@@ -118,43 +192,28 @@ two rounds each. x is the audio's length over the batch's wall time:
 | 4    | 5            | 203-212x  | 212-215x | 218-220x | 220-221x | 2.27 s                           |
 | 5    | 4            | 197-211x  | 211-218x | 211-215x | 215x     | 2.64 s                           |
 
-- **Requests at once cost nothing.** Each row is level from 1 request to 8.
-- **pktito-c** heard chapters 1 to 4 alone at 201 to 218x on the same 20
-  threads.
-- **One worker with every thread is the slowest.** One chunk keeps few of
-  20 threads busy, and each pass waits on the A725s. On chapter 2, one
-  10-thread worker on the X925s alone took 4.60 s, against 5.93 s for one
-  20-thread worker on all 20 cores.
-- **The server matches pktito-c on the same cores.** On the X925s alone, two
-  workers of 5 took 4.06 to 4.17 s on chapter 2, and pktito-c took 4.05 to
-  4.09 s.
+Each row is level from 1 request to 8: requests at once cost nothing.
+pktito-c heard chapters 1 to 4 at 201 to 218x on the same threads, and on
+the X925s alone two workers of 5 took 4.06 to 4.17 s on chapter 2 against
+pktito-c's 4.05 to 4.09 s. One worker with every thread is the slowest:
+each pass waits on the A725s, and one 10-thread worker on the X925s took
+4.60 s on chapter 2 against 5.93 s on all 20 cores. A request alone, warm,
+best of 5:
 
-A request alone, the server warm, best of 5, in seconds:
-
-| recording | chunks | `-w 1` | `-w 4` |
-| --------- | ------ | ------ | ------ |
-| 25 s      | 1      | 0.178  | 0.223  |
-| 60 s      | 3      | 0.458  | 0.308  |
-| 120 s     | 6      | 0.986  | 0.544  |
-
-So on a GB10, `-w 4`, four workers of 5 threads, is the best of these at
-every load. It costs 45 ms against one wide worker on a recording of one
-chunk, and nothing from three chunks up. Smaller workers, below, hear more
-at once.
+| recording | chunks | `-w 1`  | `-w 4`  |
+| --------- | ------ | ------- | ------- |
+| 25 s      | 1      | 0.178 s | 0.223 s |
+| 60 s      | 3      | 0.458 s | 0.308 s |
+| 120 s     | 6      | 0.986 s | 0.544 s |
 
 ### Smaller workers
 
-On 2026-11-06, pktito-server 0.9.6 with the v2 model and `-t` at the
-vCPUs gave these, on three EC2 machines of 16 vCPUs and a GB10's 20 cores.
-Every answer was the same at every `-w`, and none failed.
-
-- **Alone:** AliceBench's 12 chapters one at a time, the mean of 2 runs
-  (within 1.7% of each other).
-- **A 30 s clip:** 12 clips, from 300 s into each chapter, one at a time,
-  the median of 24 over 2 runs. A clip is one chunk, so one worker's
-  threads hear it.
-- **At once:** the 12 chapters sent two for each worker at once, at most
-  all 12, in one pass. Read it against the same machine's other rows only.
+2026-11-06, pktito-server 0.9.6, v2, `-t` at the vCPUs. "Alone" is
+AliceBench's 12 chapters one at a time (mean of 2 runs, within 1.7%); "a
+30 s clip" is 12 clips from 300 s into each chapter (median of 24), one
+chunk on one worker; "at once" is the chapters two for each worker at once,
+at most 12, comparable only within a machine. Every answer was the same at
+every `-w`.
 
 | machine                      | threads a worker | alone  | a 30 s clip | at once |
 | ---------------------------- | ---------------- | ------ | ----------- | ------- |
@@ -171,28 +230,19 @@ Every answer was the same at every `-w`, and none failed.
 |                              | 2                | 230.5x | 0.61 s      | 249.8x  |
 |                              | 1                | 231.4x | 1.20 s      | 282.0x  |
 
-- **A recording of one chunk takes as long as its worker's threads make
-  it.** Against 4 threads a worker, a 30 s clip took 1.7 to 2.0 times as
-  long at 2, and 3.0 to 3.9 times at 1.
-- **At once, smaller workers hear more:** 2% to 14% more at 2 threads a
-  worker, and 2% to 29% at 1, the most on the GB10.
-- **Alone, the GB10 is 10% faster** at 2 threads a worker or 1. At 2, c9g
-  is 3.2% slower, c8a level and c8i 3.0% faster; at 1, c9g is 12% slower
-  and c8i 4.5% faster.
-
-So the default is a worker for every 4 threads. It hears a recording of one
-chunk, up to about 30 s, in about half the time 2 threads a worker take,
-and a long recording alone is at most 10% slower (the GB10). A server kept
-busy hears more with smaller workers: `-w` at half the threads, or at all
-of them.
+A clip took 1.7 to 2.0 times as long at 2 threads a worker as at 4, and 3.0
+to 3.9 times at 1. At once, smaller workers heard 2% to 14% more at 2
+threads and 2% to 29% at 1. Alone, they ranged from 12% slower (c9g, 1
+thread) to 10% faster (GB10). So the default is a worker for every 4
+threads, which hears a one-chunk recording in about half the time of 2; a
+server kept busy hears more with `-w` at half the threads, or all of them.
 
 ### Threads in fours
 
-Give `-t` as a multiple of 4: every worker then has 4 threads, the width of
-libpktito's lanes. On the same GB10, with its LLM stopped and the server not
-pinned, `tools/bench.py --passes 3 --at-once 4` gave these (AliceBench
-through Ubuntu's ffmpeg 6.1.1, 8.94 hours of audio, every request a 200, one
-run each, 2026-11-04):
+Give `-t` as a multiple of 4, so that every worker has 4 threads, the width
+of libpktito's lanes. On the same GB10, `tools/bench.py --passes 3
+--at-once 4` (v2, AliceBench through ffmpeg 6.1.1, 8.94 hours of audio,
+2026-11-04):
 
 | `-t` | workers | speed  | a thread |
 | ---- | ------- | ------ | -------- |
@@ -200,18 +250,16 @@ run each, 2026-11-04):
 | 8    | 2 of 4  | 160.1x | 20.0x    |
 | 12   | 3 of 4  | 197.2x | 16.4x    |
 
-Each worker added less than the one before: 73x for the second, 37x for the
-third.
-
 ### Beside an LLM
 
-These were measured on 2026-11-04 on one of three DGX Sparks serving
-GLM-5.3-Flash-NVFP4 together (vLLM, tensor parallel over the three), with
-the server on that Spark: workers of 4 threads, the v2 model, not pinned. The three Sparks
-step together, so whatever slows one slows the whole model. The LLM had one
-stream, one fixed prompt and 512 tokens out. Alone, it ran 23.1 to 23.6
-engine steps a second (51 to 53 tokens a second), and each change below is
-against the mean of the runs alone in the same session.
+2026-11-04, on one of three DGX Sparks serving GLM-5.3-Flash-NVFP4 together
+(vLLM, tensor parallel over the three, so whatever slows one slows the
+model), with the server on that Spark: workers of 4 threads, v2, not
+pinned. The LLM had one stream, a fixed prompt and 512 tokens out; alone it
+ran 23.1 to 23.6 engine steps a second, and each change is against that
+session's runs alone. "Busy" is two requests at once, AliceBench chapters 1
+and 2 over and over. Memory is the server's resident set, the model's 600
+MB of page cache included.
 
 | the server                  | runs | the LLM's change   | its speed                | its memory                                      |
 | --------------------------- | ---- | ------------------ | ------------------------ | ----------------------------------------------- |
@@ -222,49 +270,20 @@ against the mean of the runs alone in the same session.
 | busy, `-t 8`                | 1    | -3.5%              | 124x                     | 945 MB at most                                  |
 | busy, no `-t` (20 threads)  | 4    | -4.2% to -7.3%     | 149-153x                 | 1,093-1,117 MB at most                          |
 
-"Busy" is two requests at once, AliceBench chapters 1 and 2 over and over.
-The `-t 4` and no-`-t` runs were taken both ways: the server's work
-starting under the LLM's stream, and the LLM's stream starting into a
-server already busy for a minute. Memory is the server's resident set, the
-model's 600 MB of page cache included (Memory, below).
+- With no `-t`, the LLM's threads waited about 60 ms of every second for a
+  core, about 2.7 ms of each 40 ms step, close to what its steps slowed by.
+  At `-t 4` they waited no longer than alone.
+- At 8 streams the LLM was as fast beside the server at `-t 8` to `16` as
+  alone.
+- Earlier that day the LLM at 1 stream lost 15% to 17% in 11 of 16 runs
+  beside a busy server, pinned or not, and why was never found. Pinned to
+  one cluster, the server's workers mixed X925s and A725s and ran at 116x
+  against 161x unpinned.
 
-- **Idle and occasional use cost the LLM nothing measurable.** A server
-  waiting for requests uses no CPU. At a recording every 10 s, six a minute,
-  the LLM's speed didn't change. That a slower trickle costs nothing either
-  wasn't measured, only inferred. The first request after a start took
-  0.21 s once and 0.86 s once.
-- **Busy, the cost grows with `-t`.** With no `-t`, the server's threads
-  took every core, and the LLM's threads had to wait for one. Leaving out
-  one light thread that wakes about 4,000 times a second, they waited about
-  60 ms of every second in all. That's about 2.7 ms a step, close to the 2
-  to 3 ms its steps of about 40 ms slowed by. At `-t 4` they waited no
-  longer than with the LLM alone. Where `-t 8`'s 3.5% comes from isn't
-  known: in its one run, the LLM's threads didn't wait.
-- **Eight streams lose nothing.** Earlier that day, the LLM at 8 streams
-  was as fast beside the server at `-t 8`, `12` and `16` as alone (87.8 to
-  92.8 tokens a second, against 87.3 and 88.3).
-- **The LLM was slower still in 11 of 16 earlier runs, and why isn't
-  known.** At 1 stream it lost 15% to 17% beside a busy server: unpinned in
-  4 of 4 runs (`-t 8`, `12` and `16`), on 10 and 13-19 in 6 of 10, and on
-  6-8 and 15-19 in 1 of 1. It hasn't come back since 13:05 that day, in 13
-  runs in a row, and every figure in the table above was taken after it
-  stopped.
-- **Pinning isn't recommended.** On 10 and 13-19, one cluster, the LLM still
-  lost 15% to 17% in 6 of 10 runs. The server's two workers of 4 there mix
-  X925s and A725s, and each pass waits on an A725, so with the LLM idle it
-  ran at 116x against 161x unpinned.
-
-So, on a machine shared with an LLM:
-
-- Give the server a few cores. `-t 4` cost the LLM 1.4% at most here, and
-  still heard 66-70 times real time.
-- Don't pin it. Under a CPU mask anyway (taskset, systemd's
-  `CPUAffinity=`, a container's cpuset), set `-t` too: libpktito counts only
-  the cores in the mask from acb7d1d on, and an older tree counts them all.
-- Measure your own. The LLM, its streams and the machine change all of
-  these figures, and the 15% to 17% above was never explained.
-
-A systemd unit for that, with the request limits from Memory, below:
+So beside an LLM, give the server a few cores (`-t 4` cost it 1.4% at most
+here and heard 66-70x), don't pin it, and under a CPU mask set `-t` as well,
+though libpktito counts only the cores in the mask. Measure your own. A
+systemd unit for that, with the request limits from Memory:
 
 ```ini
 [Unit]
@@ -272,7 +291,7 @@ Description=pktito-server: speech to text on the CPU
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/pktito-server -m /srv/pktito/parakeet-tdt-0.6b-v2.pkf -t 4 \
+ExecStart=/usr/local/bin/pktito-server -m /srv/pktito/cohere-transcribe-2.0-nano.pkf -t 4 \
     --max-requests 4 --max-hours 1 --max-upload-mb 128 -l 127.0.0.1:8000
 DynamicUser=yes
 MemoryMax=3G
@@ -282,76 +301,77 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-Those limits bound the server's memory at well under 1 GB: the model's 600
-MB, a worker's 70 MB, and a few MB a request; the requests' 1.4 GB of
-uploads and samples are scratch files in the unit's own /var/tmp, on disk
-(Memory, below). If it ever went past 3 GB, `MemoryMax=` would stop the
-server, not the LLM.
+The model's file (502 MB for nano), its workers' memory and a few MB a
+request keep the server near 1 GB; the requests' 1.4 GB of uploads and
+samples are scratch files on disk, in the unit's own /var/tmp. Past 3 GB,
+`MemoryMax=` stops the server, not the LLM.
 
 ## Memory
 
-What the server holds:
+- **The model** is mapped read-only and shared by every worker: page cache
+  the kernel can drop and read back. The files are 502 MB for nano, 2,225
+  MB for the 2B, 648 MB for Ultra and v3, and 624 MB for v2.
+- **Each worker's transcriber** is what the encoder and decoder work in.
+  A worker makes it for its first job and lets it go once the server has
+  held no request for 30 s. For v2 at 4 threads it was 50 to 70 MB
+  (libpktito 0.9.x).
+- **Each request** holds a stretch of its samples at a time, about 2 MB a
+  chunk. Its upload and samples are scratch files on disk.
+- **Each worker's ffmpeg**, while it decodes: 512 MiB at most (macOS
+  refuses the limit), 60 MB for an hour of AAC.
 
-- **The model**, mapped read-only from its file: about 600 MB for v2,
-  shared by every worker, and page cache the kernel can drop and read back.
-- **Each worker's transcriber**, about 50 to 70 MB at 4 threads: what the
-  encoder works in for a chunk of 30.72 s. A worker makes it for its first
-  job, and lets it go once the server has held no request for 30 s (below).
-- **Each request**: a stretch of its samples at a time, 2 MB for a chunk of
-  30.72 s as a worker hears it. Its upload and its samples are scratch files
-  on disk (below), not memory.
-- **Each worker's ffmpeg**, with `--ffmpeg`, while it decodes: 512 MiB at
-  most (its limit; macOS refuses the limit, so there it has none), 60 MB for
-  an hour of AAC.
+On the M4 Pro (8 P and 4 E cores, macOS, in use while measuring) with libpktito
+1.0.0-rc.1, `-t 8` (2 workers of 4), AliceBench chapter 1 (640.5 s) sent
+twice, one at a time, 2026-12-13:
 
-On a GB10 (workers of 4 threads, the v2 model, AliceBench's chapters 1 and 2 over and
-over), the memory that is the server's own, beyond the model's 601 MB, was
-251 MB at `-t 8` a request at a time, 297 MB two at a time, and 433 MB at
-`-t 16` two at a time. Through 10,000 requests on a 9950X (`-t 16 -w 4`, 8 at
-once: recordings of 5 to 60 s in every format, decoded then in the server by
-symphonia, uploads that are not audio, clients that hang up), its resident
-memory, the model's included, stayed between 878 and 895 MB, and it ended
-with no request in hand.
+| model | resident at most, the model's pages included | its own at most (peak footprint) | speed      |
+| ----- | -------------------------------------------- | -------------------------------- | ---------- |
+| nano  | 802 MB                                       | 297 MB                           | 224x, 228x |
+| v2    | 831 MB                                       | 204 MB                           | 193x, 193x |
 
-An upload is written to a scratch file as it comes in, and read from there:
-a WAV or AIFF a stretch at a time where it is, as pktito-c reads a file
-(pk_wav_seekable), and anything else by ffmpeg, whose samples, resampled to
-16 kHz, go to a second scratch file, 230 MB an hour, that the stretches are
-read back from. A file's pages are page cache, which the kernel writes back
-to disk and lets go of as memory runs short, where the same bytes in the
-server's own memory could only be swapped. The files go in TMPDIR, else
-/var/tmp, else /tmp, as pktito-c's do, the first the server can write to,
-which it logs at its start; it warns if that is a tmpfs, whose files are
-memory again. They have no names, and go when their request does, or when
-the server stops, however it stops.
+On a GB10 with libpktito 0.9.x (v2, workers of 4, chapters 1 and 2 over and
+over), the server's own memory was 251 MB at `-t 8` a request at a time, 297
+MB two at a time, and 433 MB at `-t 16` two at a time. Through 10,000
+requests on a 9950X (`-t 16 -w 4`, 8 at once, recordings of 5 to 60 s in
+every format, uploads that are not audio, clients that hang up), its
+resident memory stayed between 878 and 895 MB.
+
+An upload is written to a scratch file as it comes in. A WAV or AIFF is
+read from there a stretch at a time, as pktito-c reads a file
+(`pk_wav_seekable`); anything else goes through ffmpeg, whose samples,
+resampled to 16 kHz, go to a second scratch file, 230 MB an hour. A file's
+pages are page cache, which the kernel writes back and lets go of as memory
+runs short, where the same bytes in the server's memory could only be
+swapped. The files go in TMPDIR, else /var/tmp, else /tmp, the first the
+server can write to, which it logs; it warns if that is a tmpfs. They have
+no names, and go when their request does or the server stops.
+
+A request holds one of `--max-requests` slots from before its upload is
+read until it is done, so the requests hold at most about `--max-requests`
+× (`--max-upload-mb` + 230 MB × `--max-hours`) of disk: 19 GB at the
+defaults. An hour of MP3, of AAC in an MP4 indexed at its end, and of WAV
+(635 MB) each peaked at 726 MB resident through 2 workers of 4, against 941
+to 943 MB with the upload and samples in memory, the transcripts the same
+(Ryzen 7 7735HS, v2, ffmpeg 9.0.2, libpktito 0.9.x, 2026-11-17).
 
 ### When the server is idle
 
-Once the server has held no request for 30 s (no upload coming, no work
-left), each worker frees its transcribers, joins their threads, and has
-glibc give back what was freed (`malloc_trim`). The next job makes them
-again. Making them again costs the next request little (below), so this is
-the default. `--no-idle-release` keeps them instead, and holds them from
-the start: each worker makes its transcribers as the server starts and
-hears 30.72 s of silence with each, since a buffer is the process's only
-once it is written, and the server does not start if memory or threads run
-out for one. Where memory is shared and tight, as on a DGX Spark beside an
-LLM, the server then holds nearly the same memory before its first request,
-idle and busy, and no request takes tens of MB more while a sibling process
-may have taken what was free. On a 9950X at `-t 16` (4 workers), v2, on
-2026-11-17: 181 MB (RssAnon) as it starts and 210 MB after four 60 s
-requests at once, the rest a request's own samples and chunks; without the
-warm-up the transcribers made at the start were 16 MB. The warm-up is the
-encoder's work on those chunks, four at once here: the server listens 325
-ms after it is launched, against 14 ms by default. By default the same
-server holds 6 MB as it starts, 205 MB after those requests and 24 MB once
-36 s have passed.
+Once the server has held no request for 30 s, each worker frees its
+transcribers, joins their threads, and has glibc give back what was freed
+(`malloc_trim`); the next job makes them again. `--no-idle-release` keeps
+them, and makes them at the start, each hearing silence as long as its
+model's longest chunk so that its buffers are written, and so the process's.
+The server then holds the same memory idle and busy, which suits memory
+shared and tight, as beside an LLM on a DGX Spark. On a 9950X at `-t 16`,
+v2, libpktito 0.9.x (2026-11-17), that was 181 MB (RssAnon) at the start
+and 210 MB after four 60 s requests, listening 325 ms after launch; by
+default the server held 6 MB at the start, 205 MB after those requests, and
+24 MB 36 s later, listening at 14 ms.
 
-On a Ryzen 7 7735HS (Zen 3+, 8 cores, laptop power settings), the v2
-model, on 2026-11-17: the server's own memory (RssAnon) after a 60 s
-recording, with the transcribers held and once they were let go; and what
-making them again added to the next request, a 25 s clip and a 60 s one
-(test.wav), the median of 11 against the same wait with nothing let go:
+On a Ryzen 7 7735HS (8 cores), v2, libpktito 0.9.x, 2026-11-17: the
+server's own memory after a 60 s recording with the transcribers held and
+let go, and what making them again added to the next request (median of
+11):
 
 | `-t`, `-w`    | workers | held   | let go | 25 s clip             | 60 s clip             |
 | ------------- | ------- | ------ | ------ | --------------------- | --------------------- |
@@ -361,187 +381,150 @@ making them again added to the next request, a 25 s clip and a 60 s one
 | `-t 16 -w 8`  | 8 of 2  | 182 MB | 64 MB  |                       |                       |
 | `-t 16 -w 16` | 16 of 1 | 202 MB | 86 MB  | 2.53 s, +26 ms (1.0%) | 3.23 s, +13 ms (0.4%) |
 
-- **Making them again costs 1% of a request at most**, so the spell need
-  not wait for that to pay: 30 s keeps them through a client's requests
-  seconds apart, and lets them go soon after.
-- **The machine waking costs more than the transcribers.** On this laptop
-  a request after 0.6 s of idle took 120 ms longer than one straight after
-  another, and after 3 s 300 ms longer (the server's own times), whether or
-  not anything was let go. Where that comes from wasn't measured further.
-- **The model's pages stay mapped, and are reclaimable.** Idle, its mapping
-  was 610 MB of clean file pages: none dirty, none anonymous, none locked
-  (smaps). The kernel can drop them under pressure, as it drops page cache,
-  and reads them back for the next request, which then waits on the disk
-  for what it reads (most of 600 MB; slowest on an SD card). Their being
-  dropped wasn't forced here: MADV_PAGEOUT from outside needs a capability
-  this machine's user hasn't got.
-- Not yet measured on a Pi 5; on a 9950X, memory alone (above).
-
-A request holds one of `--max-requests` slots from before its upload is read
-until it is done, so what the requests hold has a bound: about
-`--max-requests` × (`--max-upload-mb` + 230 MB × `--max-hours`) of disk. At
-the defaults that is 16 × (256 MB + 922 MB), about 19 GB.
-
-An hour of 44.1 kHz stereo MP3, of 48 kHz stereo AAC in an MP4 indexed at
-its end, and of 44.1 kHz stereo WAV (635 MB), each alone through a server of
-2 workers of 4 threads on the v2 model, peaked at 726 MB resident, the
-model's pages included, where holding the upload and the samples in memory
-peaked at 941 to 943 MB; the transcripts were the same byte for byte
-(Ryzen 7 7735HS, ffmpeg 9.0.2, 2026-11-17).
-
-On a DGX Spark, the GPU's memory is the system's, and what the server may use
-is what the LLM leaves. Running out there stops processes without warning,
-or sets the machine swapping. The page cache the scratch files pass through
-is what the kernel lets go of first, so the request limits size the disk
-the server needs, `--max-requests 4 --max-hours 1 --max-upload-mb 128`
-about 1.4 GB of it, more than its memory.
+Making them again costs 1% of a request at most, so 30 s is enough to keep
+them through a client's requests seconds apart. The machine waking cost
+more: a request after 0.6 s idle took 120 ms longer, after 3 s 300 ms,
+whether or not anything was let go. Idle, the model's mapping was 610 MB of
+clean file pages (smaps), which the kernel can drop like page cache.
 
 ## The API
 
 `POST /v1/audio/transcriptions` takes a multipart form:
 
-| field                       |                                                                                                                                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `file`                      | the recording (see "Audio" below)                                                                                                                                                                |
-| `model`                     | a model's name, from `GET /v1/models`. Any other name (an OpenAI client's `whisper-1`) gets the first model that writes `language`, or the first model given                                     |
-| `language`                  | ISO 639-1 (`en`); a locale (`en-US`) is its language, and `auto` is none. A model that does not write it is a 400. Parakeet finds the language itself, so this only picks the model              |
-| `response_format`           | `json` (the default), `text`, `srt`, `vtt`, `verbose_json`, `pktito_json`                                                                                                                        |
-| `timestamp_granularities[]` | with `verbose_json`: `segment` (the default), `word`, or both                                                                                                                                    |
-| `stream`                    | `true`: server-sent events, OpenAI's `transcript.text.delta` for the sentences each chunk ends, in order (a sentence that runs on waits for the chunk that ends it), then `transcript.text.done` |
-| `retry`, `context`          | pktito's own, both on by default. `false` is pktito-c's `--no-retry` or `--no-context`; with both off, each chunk is NeMo's transcript of it                                                     |
-| `prompt`, `temperature`     | read and left: a transducer has nothing they set                                                                                                                                                 |
+- `file`: the recording ("Audio", below).
+- `model`: a name from `GET /v1/models`. Another name (an OpenAI client's
+  `whisper-1`) gets the first model that writes `language`, or the first.
+- `language`: ISO 639-1 (`en`); a locale (`en-US`) is its language, and
+  `auto` is none. A model that does not write it is a 400; a Cohere model
+  is told it ("The models").
+- `response_format`: `json` (the default), `text`, `srt`, `vtt`,
+  `verbose_json` or `pktito_json`.
+- `timestamp_granularities[]`: with `verbose_json`, `segment` (the
+  default), `word`, or both.
+- `stream`: `true` sends server-sent events, OpenAI's
+  `transcript.text.delta` for the sentences each chunk ends (a sentence
+  that runs on waits for the chunk that ends it), then
+  `transcript.text.done`.
+- `retry`, `context`: Piquito's own, each the model's by default. `false`
+  is pktito-c's `--no-retry` or `--no-context`; `true` on a model without
+  it is a 400.
+- `prompt`, `temperature`: read and left, since no model here takes words
+  to expect or samples its output.
 
-**Audio.** WAV and AIFF go through libpktito's own reader and resampler, the
-ones pktito-c uses: any rate, any channel count, brought to 16 kHz mono. A
-WAV of two channels at 22.05 kHz gives the same `pktito_json` bytes as
-pktito-c's `--json` for it (tests/api.rs). Anything else is read only
-through the ffmpeg given with `--ffmpeg PATH`, 6.0 or later; without one it
-is a 400 that says so. The server looks for no ffmpeg on PATH, and nothing
-updates the one it is given: its build, codecs and fixes are the admin's.
+**Audio.** WAV and AIFF go through libpktito's own reader and resampler,
+any rate and channel count brought to 16 kHz mono, as in pktito-c: a
+stereo 22.05 kHz WAV gives pktito-c's `pktito_json` bytes (tests/api.rs).
+Anything else is read only through the ffmpeg given with `--ffmpeg PATH`,
+6.0 or later, and is a 400 that says so without one. The server looks for
+no ffmpeg on PATH and updates none: its build, codecs and fixes are the
+admin's.
 
 Each upload gets an ffmpeg of its own (src/ffmpeg.rs), with only what
 decoding needs, so that what a damaged file does to it stays there:
 
-- the upload as its standard input, its scratch file, which it can seek
-  in, as an MP4 indexed at its end needs, read through ffmpeg's `fd:` protocol
+- its scratch file as standard input, read through ffmpeg's `fd:` protocol
   alone, so that it opens no path and no address;
-- no environment, so not the API key, nor the server's through /proc, which
-  are root's while the server, not dumpable with `--ffmpeg`, runs; and no
-  descriptors but its three, whose files are mode 0, so that no other
-  process of the server's user, another ffmpeg among them, can open them
-  through /proc;
-- 512 MiB of memory (RLIMIT_DATA, which macOS refuses; ffmpeg 8.0 decoded an
-  hour of AAC or Opus in 128), 60 s of CPU and 120 s more an hour of
-  `--max-hours`, no file written, no core, one decoder thread;
-- and it is stopped when the audio passes `--max-hours`, when it writes
-  nothing for 30 s, or when it has run for twice its CPU seconds.
+- no environment, so not the API key, and no descriptors but its three,
+  whose files are mode 0, so that no other process of the server's user
+  can open them through /proc;
+- 512 MiB of memory (RLIMIT_DATA; macOS refuses it), 60 s of CPU and 120 s
+  more an hour of `--max-hours`, no file written, no core, one thread;
+- stopped when the audio passes `--max-hours`, when it writes nothing for
+  30 s, or when it has run for twice its CPU seconds.
 
 It writes the first audio stream as float WAV to a pipe, which libpktito's
-reader takes front to back, resampled to 16 kHz into a scratch file: a FLAC of test.wav gives test.wav's
-`pktito_json` byte for byte (tests/api.rs). Its arguments are options ffmpeg
-has long had, so that it can be updated apart from the server: `-nostdin
--hide_banner -loglevel error -threads 1 -protocol_whitelist fd -i fd: -map
-0:a:0 -c:a pcm_f32le -f wav pipe:1`. macOS
-refuses the memory limit, so there ffmpeg's memory has no bound. It applied
-the CPU limit late to a stand-in that forked as it wrote (22.7 s of CPU at
-10 s, where one that did not fork stopped at 2.0 s of 2), and the overall
-time stopped that one (M4 Pro, 2026-11-04).
+reader resamples into a scratch file: a FLAC of test.wav gives test.wav's
+`pktito_json` byte for byte (tests/api.rs). Its arguments are options
+ffmpeg has long had, so it can be updated apart from the server:
+`-nostdin -hide_banner -loglevel error -threads 1 -protocol_whitelist fd -i
+fd: -map 0:a:0 -c:a pcm_f32le -f wav pipe:1`.
 
 An ffmpeg that a crafted upload took over would still run as the server's
-user, on its network: in Docker as DOCKER.md runs it, a stand-in for one
-reached the server's port (2026-11-04). Where the kernel lets a process
-trace others of its user (Yama's ptrace_scope 0; it was 1 on the GB10s and
-under WSL2), it could also read another ffmpeg's memory, unless the
-server's user can run ffmpeg's file but not read it, as DOCKER.md's
-`chmod 711` makes it: Linux runs such a program not dumpable, with its /proc
-entries root's. The key keeps uploads to the clients that have it.
+user, on its network: in Docker, a stand-in for one reached the server's
+port (2026-11-04). Where a process may trace others of its user (Yama's
+ptrace_scope 0), it could read another ffmpeg's memory, unless the server's
+user can run ffmpeg's file but not read it, as DOCKER.md's `chmod 711`
+makes it: Linux runs such a program not dumpable, its /proc entries root's.
+The key keeps uploads to the clients that have it.
 
-The decoder the server had in its own process, symphonia 0.5.5, panicked on
-17,713 of 74,301 damaged files and took 4 to 16 GB on others of 53 KB
-(fuzzed 2026-11-04). That fuzz kept 16,433 inputs: 429 on which symphonia
-panicked, 15,978 on which it allocated over 256 MB at once, and 26 others.
-Through ffmpeg 8.0.1, 8 at a time (`-t 8 -w 4`), this server heard 4,876 of
-them, as far as ffmpeg could read them, and refused 11,557 with a 400 giving
-ffmpeg's reason, 136 of them its memory limit. None was a 500 or a dropped
-connection, none took over 0.3 s, the server's memory peaked at 659 MB, and
-test.wav after them gave pktito-c's bytes.
+Decoding is out of the server's process because a decoder in it is a risk
+to every request: symphonia 0.5.5 panicked on 17,713 of 74,301 damaged
+files and took 4 to 16 GB on others of 53 KB (fuzzed 2026-11-04). Of the
+16,433 inputs that fuzz kept, this server with ffmpeg 8.0.1 heard 4,876 and
+refused 11,557 with a 400 giving ffmpeg's reason, with no 500, no dropped
+connection, none over 0.3 s and 659 MB at most.
 
-**The formats:**
+**The formats.** Each is built from the words libpktito gives a chunk
+(`pk_twords`), never from tokens, which have no times of their own in a
+Cohere model. A word ends no later than its chunk or the next word's start.
 
-- `json` is `{"text": ...}`: the transcript's sentences, as `pk_sentences`
-  finds them and pktito-c prints them a line each, a space between them.
-- `text` is that text and a newline.
-- `srt` and `vtt` are pktito-c's `--srt` and `--vtt`: libpktito's caption
-  cues, one or two lines of 42 characters.
-- `verbose_json` is OpenAI's: `task`, `language` (its English name),
-  `duration`, `text`, and `segments`, `words` or both:
-  - A segment is a sentence, as libpktito's `pk_sentences` finds them
-    (a sentence over 30 s broken at a comma or a pause): `id`, `start`,
-    `end`, `text`, `tokens`. Its times are its first word's start and its
-    last word's end.
-  - A word is `word`, `start`, `end`.
-  - Whisper's `avg_logprob`, `compression_ratio`, `no_speech_prob`, `seek`
-    and `temperature` are left out: a transducer has nothing they measure.
-- `pktito_json` is pktito-c's `--json`, the document `pktito/1`, byte for
-  byte: the file's name (the upload's, `-` where the client gave none), its
-  length, the model and the words' language; `segments`, the sentences,
-  each with its words; `captions`, the subtitles' cues with their lines;
-  and `chunks`, what the recording was cut into, each with its tokens.
-  Times are seconds to the millisecond. A word ends no later than its chunk
-  or the next word's start, here and in `srt`, `vtt` and `verbose_json`.
+- `json` is `{"text": ...}`: the sentences `pk_sentences` finds, which
+  pktito-c prints a line each, joined by spaces. `text` is that and a
+  newline.
+- `srt` and `vtt` are pktito-c's `--srt` and `--vtt`: `pk_captions`' cues,
+  one or two lines of 42 characters (16 full-width in Japanese and Korean,
+  18 in Chinese).
+- `verbose_json` is OpenAI's `task`, `language` (its English name),
+  `duration`, `text`, and `segments`, `words` or both. A segment is a
+  sentence (`id`, `start`, `end`, `text`, `tokens`), from its first word's
+  start to its last word's end, its tokens its words'. A word is `word`,
+  `start`, `end`. Whisper's `avg_logprob`, `compression_ratio`,
+  `no_speech_prob`, `seek` and `temperature` are left out, since no model
+  here has anything they measure.
+- `pktito_json` is pktito-c's `--json`, the document `piquito/1`
+  (libpktito's docs/API-1.0.md), byte for byte: the engine's version; the
+  model's name, file digest and family; the file's name (the upload's, or
+  `-`) and length; `asked`, what shaped the transcript; the language;
+  what the times are multiples of; `segments`, the sentences with their
+  words; `captions`, the cues with their lines; `marks`, where the model
+  likely failed (`pk_marks`); and `chunks`, what the recording was cut
+  into, each with its tokens, a token's `piece` of text, or its `bytes` in
+  hex where it is part of a character. Times are seconds to the
+  millisecond.
 
-**The other endpoints:**
-
-- `POST /v1/audio/vad` takes `file` (and `model`, for its VAD). It answers
-  with pktito-c `segments`' speech, Silero's defaults, in seconds:
-  `{"duration": 60.0, "segments": [{"start": 0.002, "end": 2.046}, ...]}`
-  for test.wav.
-- `GET /v1/models` and `GET /v1/models/{id}` are OpenAI's; `owned_by` is
-  the model file's credit.
-- `/health`, `/ping`, `/version` and `/metrics`, under Monitoring, below.
+**The other endpoints.** `POST /v1/audio/vad` takes `file` (and `model`,
+for its VAD) and answers with pktito-c `segments`' speech in seconds:
+`{"duration": 60.0, "segments": [{"start": 0.002, "end": 2.046}, ...]}`
+for test.wav. `GET /v1/models` and `GET /v1/models/{id}` are OpenAI's, with
+`owned_by` the model file's credit (`Cohere`, `NVIDIA`).
 
 **Connections.** A client has 30 s to send a request's line and headers,
-from when it connects or from its last answer, so a connection left idle is
-closed. An upload that stops, with no bytes of it for 30 s, is answered 408
-and its slot given back. A request takes its slot before its upload is read,
-so a server with every slot taken answers 503 before the file is sent. A
-connection closes in stages: the client's bytes are read until it closes,
-for 30 s at most, so a client that sends all of its file before it reads
-still gets that 503 instead of a reset. A job that fails inside the server
-answers its own request with a 500, and its worker goes on.
+from when it connects or from its last answer. An upload with no bytes for
+30 s is answered 408 and its slot given back. A request takes its slot
+before its upload is read, so a full server answers 503 before the file is
+sent, and the client's bytes are then read until it closes (30 s at most),
+so that a client that sends its whole file before reading still gets the
+503 instead of a reset. A job that fails inside the server answers its own
+request with a 500, and its worker goes on.
 
 **Errors** are OpenAI's, `{"error": {"message", "type", "param", "code"}}`:
-
-- 400: a form or an upload the server cannot take.
-- 401: no key, or the wrong one.
-- 404: a model the server does not have.
-- 408: an upload that stopped coming.
-- 413: an upload over `--max-upload-mb`.
-- 500: a job that failed inside the server; the log says why.
-- 503: every one of `--max-requests` taken, by requests in hand or uploads
-  coming.
-
-With OpenAI's Python client:
+400 for a form or upload the server cannot take or a model cannot do, 401
+for no key or the wrong one, 404 for a model the server does not have, 408
+for an upload that stopped, 413 for one over `--max-upload-mb`, 500 for a
+job that failed inside (the log says why), and 503 when every slot is
+taken.
 
 ```python
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="KEY")
 with open("talk.wav", "rb") as f:
-    print(client.audio.transcriptions.create(model="parakeet-tdt-0.6b-v3", file=f).text)
+    print(client.audio.transcriptions.create(model="cohere-transcribe-2.0-nano", file=f).text)
 ```
 
 ## Monitoring
 
-The key is the API's, `/v1`. These four need none, as vLLM's need none, so
-that a probe or a scraper holds no secret; SGLang's health and metrics need
-none either. They tell what the server runs and how busy it is, never what a
-request sent. To keep them from others, publish the port to the clients and
-monitors alone (DOCKER.md's `-p`).
+The key is the API's, `/v1`. These four need none, like vLLM's and SGLang's
+health and metrics, so that a probe or a scraper holds no secret. They tell
+what the server runs and how busy it is, never what a request sent; publish
+the port to the clients and monitors alone (DOCKER.md's `-p`).
 
-- `GET /health` answers 200 while a worker can hear a request, and 503 when
-  none can. A worker can't when no transcriber can be made for it, memory or
-  threads having run out, or when its thread has ended:
+- `GET /health` answers 200 while a worker can hear a request and 503 when
+  none can. A worker can't when no transcriber can be made for it (memory
+  or threads ran out, or with `--gpu` its GPU did not open), or when its
+  thread has ended. `status` is `ok`, `degraded` when some workers can't,
+  or `unavailable` with the 503; `requests` are those in hand; `gpu` is
+  whether the server was started with `--gpu`.
 
   ```json
   {
@@ -553,122 +536,87 @@ monitors alone (DOCKER.md's `-p`).
     "requests": 2,
     "max_requests": 16,
     "fast": false,
-    "backend": "avx512-vnni (...)",
-    "compiler": "gcc 15.2.0"
+    "gpu": false,
+    "backend": "neon-sme (...)",
+    "compiler": "Apple clang 21.0.0 (clang-2100.4.1.1)"
   }
   ```
 
-  `status` is `ok` when every worker can, `degraded` when some can't, and
-  `unavailable` with the 503. `requests` are the requests in hand, their
-  uploads coming in or their audio being heard.
-
-- `GET /ping` is `/health`'s status alone, with no body, as vLLM's and
-  SGLang's `/ping` and `/health` are.
+- `GET /ping` is `/health`'s status alone, with no body.
 - `GET /version` is the server's version and libpktito's:
-  `{"version": "0.9.7", "libpktito": "0.9.7"}`.
-- `GET /metrics` is Prometheus's text format. The names are the server's and
-  the measure's, as vLLM's and SGLang's are, and vLLM's own where the
-  measure is the same:
+  `{"version": "1.0.0-rc.1", "libpktito": "1.0.0-rc.1"}`.
+- `GET /metrics` is Prometheus's text format, named as vLLM's and SGLang's
+  are, and as vLLM's own where the measure is the same:
 
-| metric                                                   |                                                                                                                            |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `pktito:audio_seconds_total{model_name}`                 | audio transcribed, in seconds. Its rate is the speed: `rate(pktito:audio_seconds_total[5m])` at 200 is 200 times real time |
-| `pktito:audio_pending_seconds`                           | audio decoded and not yet transcribed, the work in hand. Over the speed, how long it will take                             |
-| `pktito:e2e_request_latency_seconds{model_name}`         | a histogram of the transcriptions' times, each from its upload in hand to its last chunk heard                             |
-| `pktito:num_requests_running`                            | requests begun: decoded, cut into chunks, or their chunks heard                                                            |
-| `pktito:num_requests_waiting`                            | requests holding a slot and not yet begun, their uploads coming in or in hand                                              |
-| `pktito:max_requests`                                    | `--max-requests`, the slots: one more request is a 503                                                                     |
-| `pktito:http_requests_total{route,code}`                 | the API's answers, by route and status                                                                                     |
-| `pktito:workers{state}`                                  | the workers `idle`, `busy` or `failed`                                                                                     |
-| `pktito:threads`                                         | `-t`                                                                                                                       |
-| `pktito:server_info{version,libpktito,backend,compiler}` | always 1                                                                                                                   |
-| `process_start_time_seconds`                             | when the server started                                                                                                    |
-
-```yaml
-scrape_configs:
-  - job_name: pktito
-    static_configs:
-      - targets: ["127.0.0.1:8000"]
-```
+| metric                                                   |                                                                                   |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `pktito:audio_seconds_total{model_name}`                 | audio transcribed, in seconds; its rate is the speed                              |
+| `pktito:audio_pending_seconds`                           | audio decoded and not yet transcribed; over the speed, how long it will take      |
+| `pktito:e2e_request_latency_seconds{model_name}`         | a histogram of the transcriptions' times, from upload in hand to last chunk heard |
+| `pktito:num_requests_running`                            | requests begun: decoded, cut into chunks, or their chunks heard                   |
+| `pktito:num_requests_waiting`                            | requests holding a slot and not yet begun                                         |
+| `pktito:max_requests`                                    | `--max-requests`, the slots                                                       |
+| `pktito:http_requests_total{route,code}`                 | the API's answers, by route and status                                            |
+| `pktito:workers{state}`                                  | the workers `idle`, `busy` or `failed`                                            |
+| `pktito:threads`                                         | `-t`                                                                              |
+| `pktito:server_info{version,libpktito,backend,compiler}` | always 1                                                                          |
+| `process_start_time_seconds`                             | when the server started                                                           |
 
 ## Benchmarking
 
-`tools/bench.py` times a running server on AliceBench: the twelve chapters
-of LibriVox's _Alice's Adventures in Wonderland_, 2:58:51 of 16 kHz FLAC,
-downloaded (170 MB) and checked by SHA-256 the first time. It sends them 5
-times over with 4 requests at once, after one untimed, and gives the hours
-of audio over the time they took. The server reads them through its ffmpeg:
+`tools/bench.py` times a running server's first model on AliceBench, the
+twelve chapters of LibriVox's _Alice's Adventures in Wonderland_ (2:58:51
+of 16 kHz FLAC, 170 MB, fetched and checked by SHA-256 the first time),
+read through the server's ffmpeg. It sends them 5 times over, 4 at once,
+after one untimed pass, and each chapter's answer must be the same bytes
+every pass. Give the server at least `--at-once` slots, run it on the
+server's own machine with nothing else busy, and give `-t` and `-w` with the
+figure. It needs Python 3.8 or later.
 
 ```sh
-pktito-server -m parakeet-tdt-0.6b-v2.pkf --ffmpeg /usr/bin/ffmpeg &
+pktito-server -m cohere-transcribe-2.0-nano.pkf --ffmpeg /usr/bin/ffmpeg &
 python3 tools/bench.py              # --passes, --at-once, --url, --dir, --save
 ```
 
-Each chapter's answer must be the same bytes every pass. Each request in
-flight takes one of the server's `--max-requests` slots (16 unless set), and
-one beyond them is a 503: bench.py then names the statuses and gives no
-figure, so give the server at least `--at-once`. Through `--save`, the
-answers are `pktito-c --json`'s for the chapters' WAVs, byte for byte, all
-12 (a 9950X, 2026-11-04). Run it on the server's own machine
-with nothing else busy, and give the server's `-t` and `-w` with the figure.
-It needs Python 3.8 or later and nothing else.
-
 ## Checking
 
-`PKTITO_DIR=../libpktito cargo test --release` needs the tree's models
-(models/parakeet-tdt-0.6b-v2.pkf and v3) and its built `pktito-c`. The tests
-hold:
+`PKTITO_DIR=../libpktito cargo test --release` needs the tree's built
+`pktito-c` and its models (models/cohere-transcribe-2.0-nano.pkf,
+parakeet-tdt-0.6b-v2.pkf and v3); a test whose model is missing returns
+without checking. The tests hold:
 
-- **tests/api.rs**, a request at a time:
-  - `pktito_json` of test.wav against libpktito's tests/data/test.v2.json,
-    test.v3.json and the two fast-mode files, byte for byte, and of a
-    stereo 22.05 kHz WAV against pktito-c's `--json`.
-  - `srt` and `vtt` against pktito-c's `--srt` and `--vtt`.
-  - The VAD against `pktito-c segments`.
-  - `json`, `text`, `verbose_json` and the stream: pktito-c's lines and
-    word times, the stream with both models.
-  - The errors, the key and the models.
-  - `/health`, `/ping`, `/version` and `/metrics` without the key, a
-    transcription's answer, audio and time in the metrics after it, and the
-    page as Prometheus's format has it.
-  - An upload neither WAV nor AIFF, without ffmpeg: a 400 that names
-    `--ffmpeg`.
-  - Through ffmpeg (`PKTITO_FFMPEG`, or the one on PATH; skipped without one
-    of 6.0 or later), on one worker: test.wav as FLAC, test.wav's
-    `pktito_json` byte for byte; as AAC in an MP4 indexed at its end, and as
-    Opus in WebM, heard; a damaged M4A (tests/data/README), a 400, and the
-    next request heard as pktito-c would; a recording too long, a 400.
-- **tests/engine.rs**, requests at once:
-  - Four two-minute requests in chunks of 10 s on three workers, each
-    against pktito-c's `--json`.
-  - A short request sent last is done before the long ones.
-  - A request whose caller goes is dropped.
-  - A recording too long, an upload not audio, and a server with every
-    request slot taken.
-  - A slot held from before its upload, and given back when the upload
-    never fills it.
-  - A job that panics fails its own request, and the one worker then hears
-    the next.
-  - The audio heard, every second of it, and each request's time; a
-    recording with no speech heard to its end at once; the health by the
-    workers.
-- **tests/serve.rs**, the connections, on a port, with timeouts of a second:
-  - A client that sends nothing, or half its headers, is closed, and so is
-    one left idle after its answer.
-  - An upload that stops is answered 408, and its slot comes back.
-  - With both slots held, 50 uploads of 50 MB are each answered 503 after
-    64 KB of them, and a client that sends all 16 MB of its upload before
-    it reads still gets its 503.
-- **The unit tests**: Rust's `{:.2}` and `{:.3}` against the C library's
-  `printf`, over the times a transcript has, the ties, and a million more
-  values.
+- **tests/api.rs:** `pktito_json` of test.wav for nano, v2 and v3 (and v2
+  and v3 in fast mode) against libpktito's tests/data documents, less their
+  `engine` line, and against pktito-c `--cpu --json`; nano told the
+  language against pktito-c `--language`; libpktito's tiny Cohere model,
+  whose words are control characters and pieces of characters, against
+  tests/data/test.tiny-cohere.json; a stereo 22.05 kHz WAV; `srt`, `vtt`,
+  the VAD, OpenAI's formats and the stream against pktito-c; the errors,
+  the key and the models, and what a model cannot take; the monitoring
+  endpoints; and ffmpeg's formats, a damaged M4A and a recording too long
+  (with an ffmpeg of 6.0 or later, `PKTITO_FFMPEG` or on PATH).
+- **tests/engine.rs:** requests at once, each against pktito-c; a short
+  request done before long ones; a caller that goes; what cannot be heard;
+  slots held from before the upload; a job that panics; silence; the
+  health; transcribers let go when idle and made again.
+- **tests/serve.rs:** the connections' timeouts, a stopped upload's 408,
+  and the 503 before an upload.
+- **tests/layout.rs:** src/ffi.rs against core/pktito.h and core/wav.h.
+- **The unit tests:** the JSON writer's times, strings and token pieces
+  against pktito-c's (`sb_time`, `sb_str`, `utf8_whole`).
 
-`scripts/fmt.sh` puts every source file in its language's standard form,
-each formatter at its defaults (cargo fmt, prettier 3.6.2, ruff 0.14.3); run
-it before each commit. `scripts/fmt.sh --check` changes nothing and exits 1
-if a file isn't formatted.
+Beyond the tests, on the M4 Pro with libpktito 1.0.0-rc.1 (2026-12-13), the
+release build over HTTP at its default 12 threads gave pktito-c `--cpu
+--json`'s bytes for AliceBench chapter 1 (640.5 s) with nano (23 chunks)
+and v2 (24), and pktito-c's `--srt` and `--vtt` with nano, v2 and v3.
+
+Before each commit: `scripts/fmt.sh` (cargo fmt, prettier 3.6.2 and ruff
+0.14.3 at their defaults; `--check` changes nothing and exits 1 if a file
+isn't formatted) and `cargo clippy --all-targets -- -D warnings`.
 
 ## License
 
-The code is MIT, the same as libpktito's. The weights in a `.pkf` are
-NVIDIA's, under CC-BY-4.0. LICENSE has both.
+The code is MIT, as libpktito's is. Each model file carries its own
+licence: Cohere Transcribe 2 is Cohere's, under Apache-2.0; Parakeet Ultra
+(Moondream's) and Parakeet v2 and v3 (NVIDIA's) are under CC-BY-4.0; Silero
+VAD, inside each file, is MIT. LICENSE has the details.
