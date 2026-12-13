@@ -10,7 +10,7 @@ on:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  LIBPKTITO: 782cdd7c34b4e9ebe4a1eba6419183d83fac34ee # libpktito main, 1.0.0-rc.1
+  LIBPKTITO: fdabaaeb70fc68711c984aa7c077152faad66335 # libpktito main, 1.0.0-rc.1
 
 permissions:
   contents: read
