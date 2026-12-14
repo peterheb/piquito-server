@@ -132,7 +132,10 @@ The image holds no ffmpeg, so publishing it carries none of ffmpeg's licence ter
 
 ## Threads
 
-Without `-t`, the server takes one thread for each core it may run on. Docker's CPU limits reach that count differently:
+Without `-t`, the server takes one thread for each core it may run on, and no more than the CPU time it is given. Docker's CPU limits reach that count differently:
 
 - `--cpuset-cpus` limits which CPUs run the threads, and the count follows it. CPUs are hardware threads, not cores: on a Ryzen 9 9950X, CPUs 0-3 are two cores, and the server started 2 threads.
-- `--cpus` limits CPU time, not cores, and the count does not see it. At `--cpus 4` that machine's server started 16 threads, which share four CPUs' time. Pass `-t` with it.
+- `--cpus` limits CPU time, not cores, and the count follows it to the nearest whole CPU, at least one (libpktito's core/os.c, `quota_cpus`): `--cpus 4` gives 4 threads, a worker of 4, and `--cpus 2.5` gives 3. Threads past the limit spend it sooner and then all wait: under a 23-CPU limit on a 96-core Xeon, libpktito on its CPU took 1.65 times as long at 96 threads as at 23.
+- With both, the smaller: `--cpuset-cpus 0-7 --cpus 8` gives that machine 4 threads.
+
+A Kubernetes container's CPU limit is the same limit, and its request alone sets none. The server counts when it starts, so a limit changed while it runs takes effect at its next start.
