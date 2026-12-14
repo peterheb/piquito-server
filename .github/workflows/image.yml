@@ -10,7 +10,7 @@ on:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  LIBPIQUITO: 68bab3edc0ef18f095a2ee247efb0b1f0e4add60 # libpiquito: the library's name, as Piquito 1.0 has it
+  LIBPIQUITO: c7f1769c21c4ce61ad99e7eb111044025fd33ed0 # examples/rust: links on Apple silicon without RUSTFLAGS
 
 permissions:
   contents: read
