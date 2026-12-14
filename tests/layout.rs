@@ -1,12 +1,12 @@
 //! src/ffi.rs's structs are the header's, field for field: a C file that
 //! asserts each one's size and each field's offset, as Rust lays them out
-//! here, compiled against the tree's core/pktito.h and core/wav.h. A field
+//! here, compiled against the tree's core/piquito.h and core/wav.h. A field
 //! the header added, dropped or moved fails here, where the server would
 //! otherwise read every field after it wrong and say nothing.
 
 mod common;
 
-use pktito_server::ffi::*;
+use piquito_server::ffi::*;
 use std::fmt::Write;
 use std::mem::{offset_of, size_of};
 use std::process::Command;
@@ -33,13 +33,13 @@ macro_rules! layout {
 
 #[test]
 fn the_mirror_is_the_headers() {
-    let tree = common::libpktito();
+    let tree = common::libpiquito();
     let core = tree.join("core");
-    if !core.join("pktito.h").exists() {
-        eprintln!("no libpktito tree at {}", tree.display());
+    if !core.join("piquito.h").exists() {
+        eprintln!("no libpiquito tree at {}", tree.display());
         return;
     }
-    let mut c = String::from("#include <stddef.h>\n#include \"pktito.h\"\n#include \"wav.h\"\n");
+    let mut c = String::from("#include <stddef.h>\n#include \"piquito.h\"\n#include \"wav.h\"\n");
     layout!(&mut c, PkTok, "pk_tok" { id, start, end });
     layout!(&mut c, PkSeg, "pk_seg" { start, end });
     layout!(&mut c, PkAudio, "pk_audio" { n, read, arg, wait });
@@ -90,7 +90,7 @@ fn the_mirror_is_the_headers() {
         .unwrap_or_else(|e| panic!("{cc}: {e}"));
     assert!(
         out.status.success(),
-        "src/ffi.rs is not core/pktito.h:\n{}",
+        "src/ffi.rs is not core/piquito.h:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

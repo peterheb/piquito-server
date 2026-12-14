@@ -2,7 +2,7 @@
 //! stretch at a time from disk (src/scratch.rs) as the library asks for
 //! them (pk_audio), not held in memory whole.
 //!
-//! WAV and AIFF go through libpktito's own reader and resampler, the ones
+//! WAV and AIFF go through libpiquito's own reader and resampler, the ones
 //! piquito-c reads a file with, and as it reads one: from the file, seeking
 //! to each stretch (pk_wav_seekable, pk_wav_seek) and resampling the window
 //! of input that stretch needs (pk_resampler_seek), so that a WAV's
@@ -110,7 +110,7 @@ fn too_long(n: u64, rate: u32, max_samples: usize) -> Result<(), AudioError> {
     Ok(())
 }
 
-/// libpktito's reader on a WAV or AIFF that can seek, as piquito-c's
+/// libpiquito's reader on a WAV or AIFF that can seek, as piquito-c's
 /// file_read reads one (core/cli.c)
 struct WavFile {
     w: *mut PkWav,
@@ -216,7 +216,7 @@ impl Drop for WavFile {
     }
 }
 
-/// libpktito's reader on f, a WAV or AIFF read front to back, to `rate` Hz
+/// libpiquito's reader on f, a WAV or AIFF read front to back, to `rate` Hz
 /// mono, into a scratch file; progress is told after each block
 pub(crate) fn spool(
     f: *mut libc::FILE,

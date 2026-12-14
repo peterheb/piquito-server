@@ -1,4 +1,4 @@
-//! libpktito through its own `extern "C"` (core/pktito.h, core/wav.h,
+//! libpiquito through its own `extern "C"` (core/piquito.h, core/wav.h,
 //! core/resample.h), and the few safe types the server holds it by.
 //!
 //! Each `Pk` struct is the header's, field for field and in its order: a
@@ -32,7 +32,7 @@ pub struct PkSeg {
     pub end: i64,
 }
 
-/// A recording as libpktito reads it, a stretch at a time through `read`
+/// A recording as libpiquito reads it, a stretch at a time through `read`
 /// (pk_audio), here a Source's
 #[repr(C)]
 pub struct PkAudio {
@@ -429,7 +429,7 @@ pub fn backend() -> (String, String) {
     unsafe { (owned(pk_backend()), owned(pk_compiler())) }
 }
 
-/// The library's version (PKTITO_VERSION)
+/// The library's version (PIQUITO_VERSION)
 pub fn version() -> String {
     unsafe { owned(pk_version()) }
 }
@@ -454,7 +454,7 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// f with the ask as libpktito reads it, its language's string alive
+    /// f with the ask as libpiquito reads it, its language's string alive
     /// for the call
     fn with<R>(&self, f: impl FnOnce(&PkAsk) -> R) -> R {
         let language = self
@@ -536,7 +536,7 @@ pub struct Model {
     pub caps: Caps,
 }
 
-// core/pktito.h: "A model is read-only once loaded and may be shared by any
+// core/piquito.h: "A model is read-only once loaded and may be shared by any
 // number of transcribers on any number of threads".
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
@@ -696,7 +696,7 @@ impl Heard {
         &self.text[..self.text.len().saturating_sub(1)]
     }
 
-    /// f with this as libpktito reads a pk_heard
+    /// f with this as libpiquito reads a pk_heard
     fn with<R>(&self, f: impl FnOnce(&PkHeard) -> R) -> R {
         let mut text = self.text.clone();
         if text.is_empty() {
@@ -776,7 +776,7 @@ impl TWord {
     }
 }
 
-/// The words as libpktito reads them, pointing at their texts
+/// The words as libpiquito reads them, pointing at their texts
 fn view(words: &[TWord]) -> Vec<PkTword> {
     words
         .iter()
@@ -880,7 +880,7 @@ pub fn marks(
     };
     // the first call says the room for every mark found, before those
     // under 5 s apart are joined; the second, given it, how many there are
-    // once joined (core/pktito.h)
+    // once joined (core/piquito.h)
     let room = count(std::ptr::null_mut(), 0);
     if room <= 0 {
         return (room == 0).then(Vec::new);

@@ -7,11 +7,11 @@
 
 mod common;
 
-use pktito_server::engine::{
+use piquito_server::engine::{
     deal, Busy, Config, Engine, Event, Failure, Health, Task, Workers, IDLE,
 };
-use pktito_server::ffi::{Device, Model, Opts};
-use pktito_server::format::{self, Transcript};
+use piquito_server::ffi::{Device, Model, Opts};
+use piquito_server::format::{self, Transcript};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -31,7 +31,7 @@ fn answer(m: &Model, fast: bool, o: &Opts, mut rx: UnboundedReceiver<Event>) -> 
         match rx.blocking_recv() {
             Some(Event::Planned { samples, .. }) => t.samples = samples,
             Some(Event::Chunk(c)) => t.chunks.push(format::heard(m, &c)),
-            Some(Event::Done) => return (format::pktito_json(&t).unwrap(), Instant::now()),
+            Some(Event::Done) => return (format::piquito_json(&t).unwrap(), Instant::now()),
             other => panic!("{other:?}"),
         }
     }

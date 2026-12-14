@@ -1,5 +1,5 @@
 //! The HTTP side, a request at a time: each answer is piquito-c's for the
-//! same recording - pktito_json its --json byte for byte (libpktito's
+//! same recording - piquito_json its --json byte for byte (libpiquito's
 //! tests/data/test.cohere-nano.json, test.v2.json and the rest), srt and
 //! vtt its --srt and --vtt, the VAD its segments - and OpenAI's formats
 //! carry the same text. Every model the tree has is heard: Cohere's nano,
@@ -11,8 +11,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use pktito_server::api::{self, Server};
-use pktito_server::ffi::{self, Model};
+use piquito_server::api::{self, Server};
+use piquito_server::ffi::{self, Model};
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -29,7 +29,7 @@ fn app(models: Vec<Arc<Model>>, fast: bool, api_key: Option<&str>) -> Router {
 }
 
 fn multipart(fields: &[(&str, &[u8])]) -> (String, Vec<u8>) {
-    let boundary = "pktito-test-boundary";
+    let boundary = "piquito-test-boundary";
     let mut body = Vec::new();
     for (name, value) in fields {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
@@ -119,11 +119,11 @@ fn parting(got: &[u8], want: &[u8]) -> String {
     )
 }
 
-/// pktito_json of test.wav is tests/data's document for the model, less
-/// its "engine" line, and that line is this libpktito's version; and it is
+/// piquito_json of test.wav is tests/data's document for the model, less
+/// its "engine" line, and that line is this libpiquito's version; and it is
 /// piquito-c --cpu --json's, byte for byte, the engine line and all
 #[tokio::test]
-async fn pktito_json_is_piquito_cs_byte_for_byte() {
+async fn piquito_json_is_piquito_cs_byte_for_byte() {
     let wav = common::data("test.wav");
     let engine = format!("  \"engine\": {{\"version\": \"{}\"}},\n", ffi::version());
     for v in ["nano", "v2", "v3"] {
@@ -139,7 +139,7 @@ async fn pktito_json_is_piquito_cs_byte_for_byte() {
             let fields: [(&str, &[u8]); 3] = [
                 ("file", &wav),
                 ("model", m.name.as_bytes()),
-                ("response_format", b"pktito_json"),
+                ("response_format", b"piquito_json"),
             ];
             let (status, ctype, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
             assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -164,17 +164,17 @@ async fn pktito_json_is_piquito_cs_byte_for_byte() {
     }
 }
 
-/// libpktito's tiny Cohere model, random weights: its words are control
+/// libpiquito's tiny Cohere model, random weights: its words are control
 /// characters and pieces of characters, each written as piquito-c writes it
 /// (tests/data/test.tiny-cohere.json), "bytes" for a piece that is no text
 /// alone
 #[tokio::test]
 async fn a_tiny_cohere_models_odd_text_is_piquito_cs() {
-    let path = common::libpktito().join("tests/data/tiny-cohere.pkf");
+    let path = common::libpiquito().join("tests/data/tiny-cohere.pkf");
     let Ok(m) = Model::load(&path) else { return };
     let app = app(vec![Arc::new(m)], false, None);
     let wav = common::data("test.wav");
-    let fields: [(&str, &[u8]); 2] = [("file", &wav), ("response_format", b"pktito_json")];
+    let fields: [(&str, &[u8]); 2] = [("file", &wav), ("response_format", b"piquito_json")];
     let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let got = common::doc(&body);
@@ -197,7 +197,7 @@ async fn the_language_is_asked_of_a_model_that_takes_one() {
             ("file", &wav),
             ("model", m.name.as_bytes()),
             ("language", b"en-US"),
-            ("response_format", b"pktito_json"),
+            ("response_format", b"piquito_json"),
         ];
         let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -271,7 +271,7 @@ async fn another_rate_and_two_channels_are_piquito_cs() {
         file.to_str().unwrap(),
     ]);
     let app = app(vec![m], false, None);
-    let fields: [(&str, &[u8]); 2] = [("file", &wav), ("response_format", b"pktito_json")];
+    let fields: [(&str, &[u8]); 2] = [("file", &wav), ("response_format", b"piquito_json")];
     let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body == want, "{}", parting(&body, &want));
@@ -357,7 +357,7 @@ async fn openais_formats_carry_piquito_cs_text() {
         .iter()
         .flat_map(|c| c["words"].as_array().unwrap())
         .collect();
-    // the segments are libpktito's sentences (its tests/sentcheck prints test.wav's eight)
+    // the segments are libpiquito's sentences (its tests/sentcheck prints test.wav's eight)
     assert_eq!(segs.len(), 8);
     assert_eq!(segs[0]["text"], "And says, How do I get to Dublin?");
     assert_eq!(
@@ -442,7 +442,7 @@ async fn a_stream_is_the_text_sentence_by_sentence() {
 }
 
 #[tokio::test]
-async fn vad_is_pktito_c_segments() {
+async fn vad_is_piquito_c_segments() {
     let Some(m) = common::model("v2") else { return };
     let wav = common::data("test.wav");
     let path = common::model_path("v2");
@@ -597,7 +597,7 @@ async fn what_a_model_cannot_take_is_refused() {
         ("file", &wav),
         ("context", b"false"),
         ("language", b"de"),
-        ("response_format", b"pktito_json"),
+        ("response_format", b"piquito_json"),
     ];
     let (status, _, body) = post(&app, "/v1/audio/transcriptions", &fields, None).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -695,17 +695,17 @@ async fn the_checks_need_no_key_and_count_what_was_done() {
         samples(&String::from_utf8(body).unwrap())
     };
     let before = metrics(app.clone()).await;
-    assert_eq!(sample(&before, "pktito:threads"), 4.0);
-    assert_eq!(sample(&before, "pktito:workers{state=\"idle\"}"), 2.0);
-    assert_eq!(sample(&before, "pktito:max_requests"), 16.0);
+    assert_eq!(sample(&before, "piquito:threads"), 4.0);
+    assert_eq!(sample(&before, "piquito:workers{state=\"idle\"}"), 2.0);
+    assert_eq!(sample(&before, "piquito:max_requests"), 16.0);
     assert_eq!(
-        sample(&before, &format!("pktito:audio_seconds_total{model}")),
+        sample(&before, &format!("piquito:audio_seconds_total{model}")),
         0.0
     );
     assert!(sample(&before, "process_start_time_seconds") > 1.7e9);
     assert!(!before
         .iter()
-        .any(|(s, _)| s.starts_with("pktito:http_requests_total")));
+        .any(|(s, _)| s.starts_with("piquito:http_requests_total")));
 
     assert_eq!(
         get(&app, "/v1/models", None).await.0,
@@ -723,46 +723,46 @@ async fn the_checks_need_no_key_and_count_what_was_done() {
     assert_eq!(
         sample(
             &after,
-            "pktito:http_requests_total{route=\"/v1/models\",code=\"401\"}"
+            "piquito:http_requests_total{route=\"/v1/models\",code=\"401\"}"
         ),
         1.0
     );
     assert_eq!(
         sample(
             &after,
-            "pktito:http_requests_total{route=\"/v1/audio/transcriptions\",code=\"200\"}"
+            "piquito:http_requests_total{route=\"/v1/audio/transcriptions\",code=\"200\"}"
         ),
         1.0
     );
     assert_eq!(
-        sample(&after, &format!("pktito:audio_seconds_total{model}")),
+        sample(&after, &format!("piquito:audio_seconds_total{model}")),
         60.0
     );
-    assert_eq!(sample(&after, "pktito:audio_pending_seconds"), 0.0);
+    assert_eq!(sample(&after, "piquito:audio_pending_seconds"), 0.0);
     assert_eq!(
-        sample(&after, "pktito:num_requests_running")
-            + sample(&after, "pktito:num_requests_waiting"),
+        sample(&after, "piquito:num_requests_running")
+            + sample(&after, "piquito:num_requests_waiting"),
         0.0
     );
     let model = format!("model_name=\"{}\"", m.name);
     assert_eq!(
         sample(
             &after,
-            &format!("pktito:e2e_request_latency_seconds_count{{{model}}}")
+            &format!("piquito:e2e_request_latency_seconds_count{{{model}}}")
         ),
         1.0
     );
     assert_eq!(
         sample(
             &after,
-            &format!("pktito:e2e_request_latency_seconds_bucket{{{model},le=\"+Inf\"}}")
+            &format!("piquito:e2e_request_latency_seconds_bucket{{{model},le=\"+Inf\"}}")
         ),
         1.0
     );
     assert!(
         sample(
             &after,
-            &format!("pktito:e2e_request_latency_seconds_sum{{{model}}}")
+            &format!("piquito:e2e_request_latency_seconds_sum{{{model}}}")
         ) > 0.0
     );
 }
@@ -803,10 +803,10 @@ async fn other_formats_through_ffmpeg() {
         64 << 20,
     );
     let want = common::test_json("v2", false);
-    let pktito_json = |file: &[u8]| -> Vec<(String, Vec<u8>)> {
+    let piquito_json = |file: &[u8]| -> Vec<(String, Vec<u8>)> {
         vec![
             ("file".into(), file.to_vec()),
-            ("response_format".into(), b"pktito_json".to_vec()),
+            ("response_format".into(), b"piquito_json".to_vec()),
         ]
     };
     let send = |fields: Vec<(String, Vec<u8>)>| {
@@ -820,7 +820,7 @@ async fn other_formats_through_ffmpeg() {
         }
     };
     if let Some(flac) = common::transcode(&ff, &["-c:a", "flac"], "t.flac") {
-        let (status, _, body) = send(pktito_json(&flac)).await;
+        let (status, _, body) = send(piquito_json(&flac)).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
         let got = common::doc(&body);
         assert!(got == want, "{}", parting(&got, &want));
@@ -857,7 +857,7 @@ async fn other_formats_through_ffmpeg() {
         .as_str()
         .unwrap()
         .contains("ffmpeg"));
-    let (status, _, body) = send(pktito_json(&common::data("test.wav"))).await;
+    let (status, _, body) = send(piquito_json(&common::data("test.wav"))).await;
     assert_eq!(status, StatusCode::OK);
     let got = common::doc(&body);
     assert!(got == want, "{}", parting(&got, &want));

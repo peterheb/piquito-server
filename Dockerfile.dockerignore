@@ -1,9 +1,9 @@
 *
-!libpktito
-!pktito-server
+!libpiquito
+!piquito-server
 **/target
 **/.git
 **/*.a
 **/*.o
-libpktito/models
+libpiquito/models
 **/.venv*

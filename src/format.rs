@@ -1,6 +1,6 @@
-//! The answers. pktito_json is piquito-c --json's document, piquito/1, byte
+//! The answers. piquito_json is piquito-c --json's document, piquito/1, byte
 //! for byte (core/cli.c, json_doc), so that an answer here compares with
-//! the CLI's (tests/api.rs holds it to libpktito's tests/data/test.v2.json,
+//! the CLI's (tests/api.rs holds it to libpiquito's tests/data/test.v2.json,
 //! test.cohere-nano.json and the rest), and srt and vtt are piquito-c --srt's
 //! and --vtt's: the same words, times, cues and characters. json, text and
 //! verbose_json are OpenAI's. Their text is the transcript's sentences
@@ -375,13 +375,13 @@ fn asked(s: &mut String, o: &Opts, fast: bool) {
 }
 
 /// piquito-c --json of one file (core/cli.c, json_doc), the document
-/// piquito/1 (libpktito's docs/API-1.0.md): the engine and the model that
+/// piquito/1 (libpiquito's docs/API-1.0.md): the engine and the model that
 /// made it, with its file's digest; the file and its length; what was
 /// asked; the words' language; how fine the times are; the sentences, each
 /// with its words; the subtitles' cues, each with its lines; the marks,
 /// where the model likely failed; and the chunks the recording was cut
 /// into, each with its tokens. None if memory runs out.
-pub fn pktito_json(t: &Transcript) -> Option<String> {
+pub fn piquito_json(t: &Transcript) -> Option<String> {
     let m = t.model;
     let lang = t.language();
     let mut s = String::from("{\n  \"format\": \"piquito/1\",\n  \"engine\": {\"version\": ");
@@ -646,7 +646,7 @@ fn round(x: f64, places: i32) -> f64 {
 
 /// OpenAI's verbose_json: segments (the sentences), words, or both, as
 /// timestamp_granularities asks. A segment's times are its first word's
-/// start and its last word's end, as pktito_json's are, and its tokens its
+/// start and its last word's end, as piquito_json's are, and its tokens its
 /// words'. The fields a model here has no counterpart for (Whisper's
 /// avg_logprob, compression_ratio, no_speech_prob, seek, temperature) are
 /// left out, not made up. None if memory runs out.
@@ -721,7 +721,7 @@ mod tests {
     /// A piece that is whole characters is text; a byte of a kana's three
     /// (a Cohere model's 0xE3) is bytes, in hex
     #[test]
-    fn a_piece_is_text_or_bytes_as_pktito_c_writes_it() {
+    fn a_piece_is_text_or_bytes_as_piquito_c_writes_it() {
         let of = |p: &[u8]| {
             let mut s = String::new();
             piece(&mut s, p);

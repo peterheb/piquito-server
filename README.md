@@ -1,11 +1,11 @@
-# pktito-server
+# piquito-server
 
-pktito-server is a speech-to-text server that speaks OpenAI's transcription
+piquito-server is a speech-to-text server that speaks OpenAI's transcription
 API (`POST /v1/audio/transcriptions`), so a program written for OpenAI's
 API can transcribe on your own machine instead. It runs the speech
-recognizers that Piquito runs, through libpktito, on the CPU, with no
+recognizers that Piquito runs, through libpiquito, on the CPU, with no
 network needed (`--gpu` uses a Vulkan GPU on Linux instead). Each answer
-carries the transcript that libpktito's command-line program, `piquito-c`,
+carries the transcript that libpiquito's command-line program, `piquito-c`,
 gives the same recording, and its JSON is piquito-c's byte for byte.
 
 It is free and open source, under the MIT license, and runs on Linux and
@@ -13,13 +13,13 @@ macOS.
 
 ## Build
 
-It builds against a libpktito 1.x tree beside it:
+It builds against a libpiquito 1.x tree beside it:
 
 ```sh
-git clone https://github.com/peterheb/libpktito
-git clone https://github.com/peterheb/pktito-server
-make -C libpktito libpktito.a
-cd pktito-server && cargo build --release      # PKTITO_DIR=... for a tree elsewhere
+git clone https://github.com/peterheb/libpiquito
+git clone https://github.com/peterheb/piquito-server
+make -C libpiquito libpiquito.a
+cd piquito-server && cargo build --release      # PIQUITO_DIR=... for a tree elsewhere
 ```
 
 Or run it in Docker, as DOCKER.md describes.
@@ -30,8 +30,8 @@ Fetch a model and serve it:
 
 ```sh
 curl -fL -o cohere-transcribe-2.0-nano.pkf \
-    https://models.pktito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
-target/release/pktito-server -m cohere-transcribe-2.0-nano.pkf -t 8
+    https://models.piquito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
+target/release/piquito-server -m cohere-transcribe-2.0-nano.pkf -t 8
 curl -s -F file=@talk.wav localhost:8000/v1/audio/transcriptions
 ```
 
@@ -43,7 +43,7 @@ many threads it uses. `--help` lists the rest. The server listens on
 
 - `POST /v1/audio/transcriptions` takes OpenAI's form: `file`, `model`,
   `language`, `response_format` (`json`, `text`, `srt`, `vtt`,
-  `verbose_json`, or `pktito_json` for Piquito's own JSON with every word's
+  `verbose_json`, or `piquito_json` for Piquito's own JSON with every word's
   time), `timestamp_granularities[]` and `stream`.
 - `GET /v1/models` lists the models it serves.
 - `POST /v1/audio/vad` gives the stretches of speech in a recording.
@@ -63,7 +63,7 @@ with open("talk.wav", "rb") as f:
 
 ## Models
 
-https://pktito.net/docs/models lists every model with its SHA-256.
+https://piquito.net/docs/models lists every model with its SHA-256.
 
 | model                       | file                              | languages                                        |
 | --------------------------- | --------------------------------- | ------------------------------------------------ |

@@ -6,10 +6,10 @@
 
 mod common;
 
-use pktito_server::api::{self, Server};
-use pktito_server::engine::{Config, Engine, IDLE};
-use pktito_server::ffi::Device;
-use pktito_server::serve;
+use piquito_server::api::{self, Server};
+use piquito_server::engine::{Config, Engine, IDLE};
+use piquito_server::ffi::Device;
+use piquito_server::serve;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -78,7 +78,7 @@ async fn requests(addr: SocketAddr) -> u64 {
         .unwrap()
 }
 
-const BOUNDARY: &str = "pktito-test-boundary";
+const BOUNDARY: &str = "piquito-test-boundary";
 
 /// A transcription's request line and headers, for a body of len bytes,
 /// and the body's first bytes, its file part's head

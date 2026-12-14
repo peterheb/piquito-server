@@ -1,9 +1,9 @@
 use clap::Parser;
-use pktito_server::api::{self, Server};
-use pktito_server::engine::{Config, Engine, IDLE};
-use pktito_server::ffi::{self, Asr, Device, Model};
-use pktito_server::ffmpeg::Ffmpeg;
-use pktito_server::serve;
+use piquito_server::api::{self, Server};
+use piquito_server::engine::{Config, Engine, IDLE};
+use piquito_server::ffi::{self, Asr, Device, Model};
+use piquito_server::ffmpeg::Ffmpeg;
+use piquito_server::serve;
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
-usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
+usage: piquito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
 
   -m, --model FILE.pkf    a recognizer's model to serve (repeatable), such as
                           cohere-transcribe-2.0-nano.pkf; the first is the
@@ -23,7 +23,7 @@ usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
   -w, --workers N         workers, the threads dealt among them (default: one
                           per 4 threads); a worker hears one chunk at a time
   -l, --listen ADDR       address to listen on (127.0.0.1:8000)
-      --api-key KEY       require \"Authorization: Bearer KEY\" ($PKTITO_API_KEY)
+      --api-key KEY       require \"Authorization: Bearer KEY\" ($PIQUITO_API_KEY)
       --max-upload-mb MB  largest upload (256)
       --max-hours H       longest recording (4)
       --max-requests N    requests at once (16); more get 503
@@ -36,7 +36,7 @@ usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
                           (by default they go after 30 s with no request)
   -V, --version           the version
 
-pktito-server ends 1 where it cannot start (a model, a device, ffmpeg or the
+piquito-server ends 1 where it cannot start (a model, a device, ffmpeg or the
 address not to be had), and 2 where the command line cannot be acted on.
 ";
 
@@ -54,7 +54,7 @@ struct Args {
     #[arg(
         long,
         value_name = "KEY",
-        env = "PKTITO_API_KEY",
+        env = "PIQUITO_API_KEY",
         hide_env_values = true
     )]
     api_key: Option<String>,
@@ -82,7 +82,7 @@ struct Args {
 /// A command line that cannot be acted on, on any machine: exit 2, where a
 /// run that failed (a file, a device not there) ends 1, as piquito-c's do
 fn bad(why: impl std::fmt::Display) -> ExitCode {
-    eprintln!("pktito-server: {why}");
+    eprintln!("piquito-server: {why}");
     ExitCode::from(2)
 }
 
@@ -116,14 +116,14 @@ fn main() -> ExitCode {
         match Model::load(path) {
             Ok(m) => models.push(Arc::new(m)),
             Err(e) => {
-                eprintln!("pktito-server: {}: {e}", path.display());
+                eprintln!("piquito-server: {}: {e}", path.display());
                 return ExitCode::FAILURE;
             }
         }
     }
     // Uploads and their samples go to scratch files (src/scratch.rs): a
     // folder that cannot take one would fail every request
-    match pktito_server::scratch::folder() {
+    match piquito_server::scratch::folder() {
         Ok((dir, tmpfs)) => {
             tracing::info!("scratch files in {}", dir.display());
             if tmpfs {
@@ -134,7 +134,7 @@ fn main() -> ExitCode {
             }
         }
         Err(e) => {
-            eprintln!("pktito-server: no folder for scratch files (TMPDIR, /var/tmp, /tmp): {e}");
+            eprintln!("piquito-server: no folder for scratch files (TMPDIR, /var/tmp, /tmp): {e}");
             return ExitCode::FAILURE;
         }
     }
@@ -149,7 +149,7 @@ fn main() -> ExitCode {
             #[cfg(target_os = "linux")]
             if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } != 0 {
                 eprintln!(
-                    "pktito-server: --ffmpeg: cannot hide the server's environment: {}",
+                    "piquito-server: --ffmpeg: cannot hide the server's environment: {}",
                     std::io::Error::last_os_error()
                 );
                 return ExitCode::FAILURE;
@@ -157,7 +157,7 @@ fn main() -> ExitCode {
             match Ffmpeg::new(p, args.max_hours * 3600.0) {
                 Ok(f) => Some(Arc::new(f)),
                 Err(e) => {
-                    eprintln!("pktito-server: --ffmpeg {e}");
+                    eprintln!("piquito-server: --ffmpeg {e}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -180,13 +180,13 @@ fn main() -> ExitCode {
     if device == Device::Gpu {
         for m in &models {
             let Some(mut a) = Asr::new(m, 1, false, device) else {
-                eprintln!("pktito-server: {}: out of memory", m.name);
+                eprintln!("piquito-server: {}: out of memory", m.name);
                 return ExitCode::FAILURE;
             };
             let (on, gpu) = a.gpu_open();
             if !on {
                 eprintln!(
-                    "pktito-server: --gpu: no GPU runs {} here: {}",
+                    "piquito-server: --gpu: no GPU runs {} here: {}",
                     m.name, gpu.reason
                 );
                 return ExitCode::FAILURE;
@@ -194,11 +194,11 @@ fn main() -> ExitCode {
             tracing::info!("{} on the GPU: {}, {}", m.name, gpu.device, gpu.driver);
         }
     }
-    // libpktito's count of the cores, from a transcriber made to ask it
+    // libpiquito's count of the cores, from a transcriber made to ask it
     let threads = args
         .threads
         .unwrap_or_else(|| Asr::new(&models[0], 0, false, Device::Cpu).map_or(1, |a| a.threads()));
-    // A worker for every 4 threads: libpktito's own split of a transcriber's
+    // A worker for every 4 threads: libpiquito's own split of a transcriber's
     // threads into lanes (core/asr.h, PK_LANE_THREADS), the threads 4 doesn't
     // divide dealt among them. Smaller workers hear more at once, but a
     // one-chunk request about twice as slowly on half the threads
@@ -226,7 +226,7 @@ fn main() -> ExitCode {
     );
     if args.no_idle_release && !engine.held_from_start() {
         eprintln!(
-            "pktito-server: --no-idle-release: out of memory or threads making every worker's \
+            "piquito-server: --no-idle-release: out of memory or threads making every worker's \
              transcriber ({workers} workers, {} model{})",
             models.len(),
             if models.len() == 1 { "" } else { "s" }
@@ -265,7 +265,7 @@ fn main() -> ExitCode {
     // have the transcription's
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("pktito-http")
+        .thread_name("piquito-http")
         .enable_all()
         .build()
         .expect("a runtime");
@@ -276,7 +276,7 @@ fn main() -> ExitCode {
         Ok::<_, std::io::Error>(())
     });
     if let Err(e) = served {
-        eprintln!("pktito-server: {}: {e}", args.listen);
+        eprintln!("piquito-server: {}: {e}", args.listen);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

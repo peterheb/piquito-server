@@ -22,7 +22,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-A pktito-server binary holds libpktito, linked statically: its code is MIT,
+A piquito-server binary holds libpiquito, linked statically: its code is MIT,
 and its LICENSE also covers Silero VAD's port (MIT, Copyright (c) 2020-present
 Silero Team). The model files the server loads are not covered by the license
 above. Each carries its own licence and notices in its metadata: Cohere

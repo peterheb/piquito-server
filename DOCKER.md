@@ -1,25 +1,25 @@
-# Running pktito-server in Docker
+# Running piquito-server in Docker
 
 The image holds only the server. The model stays on the host and is mounted read-only. Run the commands below in a directory of their own, which will hold the model and the key: they leave the server on this machine alone, behind that key.
 
-1. **Get the image.** GitHub's registry has it for x86-64 and 64-bit Arm, and Docker pulls the one for this machine. libpktito picks its kernels by the CPU when the server starts, so it runs on any machine of its architecture. The `tag` gives it the name the steps below use.
+1. **Get the image.** GitHub's registry has it for x86-64 and 64-bit Arm, and Docker pulls the one for this machine. libpiquito picks its kernels by the CPU when the server starts, so it runs on any machine of its architecture. The `tag` gives it the name the steps below use.
 
    ```sh
-   docker pull ghcr.io/peterheb/pktito-server:1.0.0
-   docker tag ghcr.io/peterheb/pktito-server:1.0.0 pktito-server
+   docker pull ghcr.io/peterheb/piquito-server:1.0.0
+   docker tag ghcr.io/peterheb/piquito-server:1.0.0 piquito-server
    ```
 
-   Or build it, on the architecture you will run on: put `libpktito` and `pktito-server` side by side here, with the server's `Dockerfile` and `Dockerfile.dockerignore` in `pktito-server/`. The libpktito needs to be 1.x (AGENT_NOTES.md, "Build"), and the build needs BuildKit, the default from Docker 23.
+   Or build it, on the architecture you will run on: put `libpiquito` and `piquito-server` side by side here, with the server's `Dockerfile` and `Dockerfile.dockerignore` in `piquito-server/`. The libpiquito needs to be 1.x (AGENT_NOTES.md, "Build"), and the build needs BuildKit, the default from Docker 23.
 
    ```sh
-   docker build -f pktito-server/Dockerfile -t pktito-server .
+   docker build -f piquito-server/Dockerfile -t piquito-server .
    ```
 
-2. **Get a model.** https://pktito.net/docs/models lists every model on models.pktito.net with its SHA-256. This fetches Cohere Transcribe 2 nano, the one to start with, into `models` and checks it; `shasum -a 256 -c -` does the same check on a Mac. The model must be readable by everyone, since the server runs as uid 65532.
+2. **Get a model.** https://piquito.net/docs/models lists every model on models.piquito.net with its SHA-256. This fetches Cohere Transcribe 2 nano, the one to start with, into `models` and checks it; `shasum -a 256 -c -` does the same check on a Mac. The model must be readable by everyone, since the server runs as uid 65532.
 
    ```sh
    mkdir -p models
-   curl -fL -o models/cohere-transcribe-2.0-nano.pkf https://models.pktito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
+   curl -fL -o models/cohere-transcribe-2.0-nano.pkf https://models.piquito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
    echo "964822bbf938176a58a5f4e111c4cc1c22ea3079c90dfc60325f11d502d2f238  models/cohere-transcribe-2.0-nano.pkf" | sha256sum -c -
    chmod -R a+rX models
    ```
@@ -38,18 +38,18 @@ The image holds only the server. The model stays on the host and is mounted read
 3. **Create an API key.**
 
    ```sh
-   (umask 077; echo "PKTITO_API_KEY=$(openssl rand -hex 24)" > pktito.env)
+   (umask 077; echo "PIQUITO_API_KEY=$(openssl rand -hex 24)" > piquito.env)
    ```
 
 4. **Run it.** Choose `-t` from AGENT_NOTES.md, "How requests share the threads".
 
    ```sh
-   docker run -d --name pktito-server --restart unless-stopped --init \
+   docker run -d --name piquito-server --restart unless-stopped --init \
      --memory 3g --memory-swap 3g --read-only --cap-drop ALL \
-     --security-opt no-new-privileges --env-file pktito.env \
+     --security-opt no-new-privileges --env-file piquito.env \
      -p 127.0.0.1:8000:8000 -v "$PWD/models:/models:ro" \
-     -v pktito-scratch:/tmp \
-     pktito-server -m /models/cohere-transcribe-2.0-nano.pkf -t 8 \
+     -v piquito-scratch:/tmp \
+     piquito-server -m /models/cohere-transcribe-2.0-nano.pkf -t 8 \
      --max-requests 4 --max-hours 1 --max-upload-mb 128
    ```
 
@@ -57,28 +57,28 @@ The image holds only the server. The model stays on the host and is mounted read
 
    The image runs the models on the CPU. It holds no Vulkan loader, so `--gpu` exits 1 in it, saying why: a container on a GPU needs an image with the Vulkan loader and the GPU's driver, which this one does not attempt.
 
-   Uploads, and the samples decoded from them, go to scratch files on disk, not into the server's memory (AGENT_NOTES.md, "Memory"). The image is read-only, so `/tmp` is a volume, `pktito-scratch`: a folder on the host's disk, which Docker makes the first time, writable by the server as the image's `/tmp` is. Not a `--tmpfs`, whose files are memory and count against `--memory`; the server warns at its start if its folder is one. The requests hold about `--max-requests` × (`--max-upload-mb` + 230 MB × `--max-hours`) of it, 1.4 GB here, 19 GB at the defaults. The files have no names, and go when their request does, or the server stops.
+   Uploads, and the samples decoded from them, go to scratch files on disk, not into the server's memory (AGENT_NOTES.md, "Memory"). The image is read-only, so `/tmp` is a volume, `piquito-scratch`: a folder on the host's disk, which Docker makes the first time, writable by the server as the image's `/tmp` is. Not a `--tmpfs`, whose files are memory and count against `--memory`; the server warns at its start if its folder is one. The requests hold about `--max-requests` × (`--max-upload-mb` + 230 MB × `--max-hours`) of it, 1.4 GB here, 19 GB at the defaults. The files have no names, and go when their request does, or the server stops.
 
    `--init` lets `docker stop` stop the server at once. The server has no handler for SIGTERM, and as the container's first process it ignores the signal until Docker kills it. On Docker Desktop that took 3.5 s and ended in SIGKILL (exit 137); with `--init` it took 0.5 s. The server needs no privileges, so the container gets none, and writes only its scratch files, so the container's own files stay read-only.
 
-   The image listens on port 8000 on all of the container's addresses, and `-p` decides who can reach it: here, this machine alone. Passing `-l` stops the server, because the image already sets it. To listen elsewhere inside the container, put `--entrypoint pktito-server` before the image and pass `-l` with the other arguments.
+   The image listens on port 8000 on all of the container's addresses, and `-p` decides who can reach it: here, this machine alone. Passing `-l` stops the server, because the image already sets it. To listen elsewhere inside the container, put `--entrypoint piquito-server` before the image and pass `-l` with the other arguments.
 
 5. **Check it.**
 
    ```sh
-   curl -fLO https://raw.githubusercontent.com/peterheb/libpktito/v1.0.0/tests/data/test.wav
+   curl -fLO https://raw.githubusercontent.com/peterheb/libpiquito/v1.0.0/tests/data/test.wav
    curl -s 127.0.0.1:8000/health
-   curl -s -H "Authorization: Bearer $(cut -d= -f2 pktito.env)" \
+   curl -s -H "Authorization: Bearer $(cut -d= -f2 piquito.env)" \
      -F file=@test.wav 127.0.0.1:8000/v1/audio/transcriptions
    ```
 
-   test.wav is libpktito's test recording. `/health` needs no key; transcription does, and is a 401 without it. `/health` should report the workers and their threads (2 workers of 4 threads at `-t 8`).
+   test.wav is libpiquito's test recording. `/health` needs no key; transcription does, and is a 401 without it. `/health` should report the workers and their threads (2 workers of 4 threads at `-t 8`).
 
    The image has no shell and no `curl`, so a `HEALTHCHECK` that runs `curl` cannot run inside it, and `docker ps` shows no health. Probe `/ping` or `/health` from outside the container instead: an uptime monitor, a load balancer, or Kubernetes' `httpGet`. They need no key, and neither does `/metrics` for Prometheus (AGENT_NOTES.md, "Monitoring").
 
 ## Serving other machines
 
-The server above answers this machine alone. To serve others, replace `127.0.0.1` in `-p 127.0.0.1:8000:8000` with the address of this machine that they reach it at, for example `-p 192.168.1.20:8000:8000`, and run the container again (`docker rm -f pktito-server`, then step 4). Keep the key: anyone who can reach that address can send it uploads.
+The server above answers this machine alone. To serve others, replace `127.0.0.1` in `-p 127.0.0.1:8000:8000` with the address of this machine that they reach it at, for example `-p 192.168.1.20:8000:8000`, and run the container again (`docker rm -f piquito-server`, then step 4). Keep the key: anyone who can reach that address can send it uploads.
 
 ## Formats other than WAV and AIFF
 
@@ -103,17 +103,17 @@ The image has none. The ffmpeg is yours: you choose the build, and you update it
 2. **Run the server with it.** The directory is mounted read-only, and `--ffmpeg` names the program in it:
 
    ```sh
-   docker rm -f pktito-server
-   docker run -d --name pktito-server --restart unless-stopped --init \
+   docker rm -f piquito-server
+   docker run -d --name piquito-server --restart unless-stopped --init \
      --memory 3g --memory-swap 3g --read-only --cap-drop ALL \
-     --security-opt no-new-privileges --env-file pktito.env \
+     --security-opt no-new-privileges --env-file piquito.env \
      -p 127.0.0.1:8000:8000 -v "$PWD/models:/models:ro" \
-     -v pktito-scratch:/tmp \
+     -v piquito-scratch:/tmp \
      -v "$PWD/ffmpeg:/opt/ffmpeg:ro" \
-     pktito-server -m /models/cohere-transcribe-2.0-nano.pkf -t 8 \
+     piquito-server -m /models/cohere-transcribe-2.0-nano.pkf -t 8 \
      --max-requests 4 --max-hours 1 --max-upload-mb 128 \
      --ffmpeg /opt/ffmpeg/ffmpeg
-   docker logs pktito-server 2>&1 | grep 'formats besides'
+   docker logs piquito-server 2>&1 | grep 'formats besides'
    ```
 
    At its start the server runs the ffmpeg under the limits it decodes with, and logs its version. It stops if the ffmpeg does not run, or is older than 6.0.
@@ -121,7 +121,7 @@ The image has none. The ffmpeg is yours: you choose the build, and you update it
 3. **Update it** by running all of step 1's commands again (with a newer branch in `b` when there is one), the `chmod` with them: tar gives the new file the archive's mode, 755, and the server runs either way without saying so. Then restart, so that the server checks the new build and logs its version:
 
    ```sh
-   docker restart pktito-server
+   docker restart piquito-server
    ```
 
    tar replaces the file rather than writing into it, so an ffmpeg still running keeps the old one; copying over the file instead fails while one runs ("Text file busy"). Mount the directory, not the file: Docker Desktop could not restart a container whose mounted file had been replaced.
@@ -135,7 +135,7 @@ The image holds no ffmpeg, so publishing it carries none of ffmpeg's licence ter
 Without `-t`, the server takes one thread for each core it may run on, and no more than the CPU time it is given. Docker's CPU limits reach that count differently:
 
 - `--cpuset-cpus` limits which CPUs run the threads, and the count follows it. CPUs are hardware threads, not cores: on a Ryzen 9 9950X, CPUs 0-3 are two cores, and the server started 2 threads.
-- `--cpus` limits CPU time, not cores, and the count follows it to the nearest whole CPU, at least one (libpktito's core/os.c, `quota_cpus`): `--cpus 4` gives 4 threads, a worker of 4, and `--cpus 2.5` gives 3. Threads past the limit spend it sooner and then all wait: under a 23-CPU limit on a 96-core Xeon, libpktito on its CPU took 1.65 times as long at 96 threads as at 23.
+- `--cpus` limits CPU time, not cores, and the count follows it to the nearest whole CPU, at least one (libpiquito's core/os.c, `quota_cpus`): `--cpus 4` gives 4 threads, a worker of 4, and `--cpus 2.5` gives 3. Threads past the limit spend it sooner and then all wait: under a 23-CPU limit on a 96-core Xeon, libpiquito on its CPU took 1.65 times as long at 96 threads as at 23.
 - With both, the smaller: `--cpuset-cpus 0-7 --cpus 8` gives that machine 4 threads.
 
 A Kubernetes container's CPU limit is the same limit, and its request alone sets none. The server counts when it starts, so a limit changed while it runs takes effect at its next start.
