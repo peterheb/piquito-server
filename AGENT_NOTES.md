@@ -53,20 +53,20 @@ against the libpktito commit it names.
 A model is one of libpktito's `.pkf` files: https://pktito.net/docs/models
 lists them on models.pktito.net with their SHA-256s.
 
-| option               |                                                                                                                                          |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `-m FILE.pkf`        | a recognizer's model to serve (repeatable); the first is the default                                                                     |
-| `-t N`               | total threads (default: one per core, at most a CPU quota's whole CPUs, such as Docker's `--cpus`); a multiple of 4 gives every worker 4 |
-| `-w N`               | workers, the threads dealt among them (default: one per 4 threads); a worker hears one chunk at a time                                   |
-| `-l ADDR`            | address to listen on (127.0.0.1:8000)                                                                                                    |
-| `--api-key KEY`      | require `Authorization: Bearer KEY` on the API, `/v1` (or `PKTITO_API_KEY`)                                                              |
-| `--max-upload-mb MB` | largest upload (256)                                                                                                                     |
-| `--max-hours H`      | longest recording (4)                                                                                                                    |
-| `--max-requests N`   | most requests in progress (16); more get 503                                                                                             |
-| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")                                            |
-| `--fast`             | libpktito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                                                            |
-| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                                                       |
-| `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                                                       |
+| option               |                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-m FILE.pkf`        | a recognizer's model to serve (repeatable); the first is the default                                                                                    |
+| `-t N`               | total threads (default: one per core, and no more than a CPU quota such as Docker's `--cpus`, to the nearest CPU); a multiple of 4 gives every worker 4 |
+| `-w N`               | workers, the threads dealt among them (default: one per 4 threads); a worker hears one chunk at a time                                                  |
+| `-l ADDR`            | address to listen on (127.0.0.1:8000)                                                                                                                   |
+| `--api-key KEY`      | require `Authorization: Bearer KEY` on the API, `/v1` (or `PKTITO_API_KEY`)                                                                             |
+| `--max-upload-mb MB` | largest upload (256)                                                                                                                                    |
+| `--max-hours H`      | longest recording (4)                                                                                                                                   |
+| `--max-requests N`   | most requests in progress (16); more get 503                                                                                                            |
+| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")                                                           |
+| `--fast`             | libpktito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                                                                           |
+| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                                                                      |
+| `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                                                                      |
 
 As with piquito-c, the server exits 2 for a command line it could act on on
 no machine, and 1 when it cannot start on this one. No option is accepted

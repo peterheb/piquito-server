@@ -17,8 +17,9 @@ usage: pktito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
   -m, --model FILE.pkf    a recognizer's model to serve (repeatable), such as
                           cohere-transcribe-2.0-nano.pkf; the first is the
                           default
-  -t, --threads N         threads (default: one per core, at most a CPU
-                          quota's whole CPUs, such as Docker's --cpus)
+  -t, --threads N         threads (default: one per core, and no more than a
+                          CPU quota such as Docker's --cpus, to the nearest
+                          CPU)
   -w, --workers N         workers, the threads dealt among them (default: one
                           per 4 threads); a worker hears one chunk at a time
   -l, --listen ADDR       address to listen on (127.0.0.1:8000)
