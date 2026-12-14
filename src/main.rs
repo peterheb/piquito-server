@@ -94,6 +94,18 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .init();
+    // A setting under the name pktito had: refused, not passed over. An env
+    // file from before the rename that sets PKTITO_API_KEY would otherwise
+    // start a server that asks for no key.
+    if let Some(old) = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .find(|k| k.starts_with("PKTITO_"))
+    {
+        return bad(format!(
+            "{old} is now PIQUITO_{}: rename it",
+            &old["PKTITO_".len()..]
+        ));
+    }
     let args = Args::parse();
     // what can be refused before anything is opened
     if args.fast && args.gpu {
