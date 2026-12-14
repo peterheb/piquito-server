@@ -69,8 +69,8 @@ https://pktito.net/docs/models lists every model with its SHA-256.
 | --------------------------- | --------------------------------- | ------------------------------------------------ |
 | Cohere Transcribe 2 nano    | cohere-transcribe-2.0-nano.pkf    | 14, Chinese, Japanese, Korean, Arabic among them |
 | Cohere Transcribe 2 (2B)    | cohere-transcribe-2.0.pkf         | the same 14, more accurate and slower            |
-| Parakeet Ultra              | parakeet-ultra.pkf                | 25 European languages                            |
-| Parakeet TDT 0.6B v2 and v3 | parakeet-tdt-0.6b-v2.pkf, -v3.pkf | English (v2), 25 European languages (v3)         |
+| Parakeet Ultra              | parakeet-ultra.pkf                | 24 European languages                            |
+| Parakeet TDT 0.6B v2 and v3 | parakeet-tdt-0.6b-v2.pkf, -v3.pkf | English (v2), 24 European languages (v3)         |
 
 Start with nano, or Parakeet Ultra for a European language nano does not
 cover. Tell a Cohere model the language with the request's `language`
