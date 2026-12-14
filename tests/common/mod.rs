@@ -1,5 +1,5 @@
 //! What the tests share: a libpktito tree (PKTITO_DIR, or ../libpktito),
-//! its models and test recording, and its pktito-c, whose answers the
+//! its models and test recording, and its piquito-c, whose answers the
 //! server's are held to. A model is named as the tests name it: nano,
 //! 2b, ultra, v2 or v3.
 
@@ -35,7 +35,7 @@ pub fn model_path(name: &str) -> PathBuf {
 }
 
 /// libpktito's tests/data/test.NAME.json for a model, the document
-/// pktito-c --cpu --json writes of test.wav, less its "engine" line
+/// piquito-c --cpu --json writes of test.wav, less its "engine" line
 pub fn test_json(name: &str, fast: bool) -> Vec<u8> {
     let stem = if name == "nano" { "cohere-nano" } else { name };
     data(&format!(
@@ -95,20 +95,20 @@ pub fn test_wav_times(n: usize) -> Vec<u8> {
     out
 }
 
-/// pktito-c's standard output for the arguments, run in the tree, on the
-/// CPU: without --cpu, a pktito-c built with Vulkan may take a GPU, where
+/// piquito-c's standard output for the arguments, run in the tree, on the
+/// CPU: without --cpu, a piquito-c built with Vulkan may take a GPU, where
 /// the server stays on the CPU unless --gpu
 pub fn cli(args: &[&str]) -> Vec<u8> {
     let tree = libpktito();
-    let out = Command::new(tree.join("pktito-c"))
+    let out = Command::new(tree.join("piquito-c"))
         .arg("--cpu")
         .args(args)
         .current_dir(&tree)
         .output()
-        .expect("pktito-c runs");
+        .expect("piquito-c runs");
     assert!(
         out.status.success(),
-        "pktito-c {args:?}: {}",
+        "piquito-c {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     out.stdout

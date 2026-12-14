@@ -78,7 +78,7 @@ struct Args {
 }
 
 /// A command line that cannot be acted on, on any machine: exit 2, where a
-/// run that failed (a file, a device not there) ends 1, as pktito-c's do
+/// run that failed (a file, a device not there) ends 1, as piquito-c's do
 fn bad(why: impl std::fmt::Display) -> ExitCode {
     eprintln!("pktito-server: {why}");
     ExitCode::from(2)
@@ -201,7 +201,7 @@ fn main() -> ExitCode {
     // divide dealt among them. Smaller workers hear more at once, but a
     // one-chunk request about twice as slowly on half the threads
     // (AGENT_NOTES.md, "Smaller workers"); -w 1, one worker with every
-    // thread, hears it as fast as pktito-c does.
+    // thread, hears it as fast as piquito-c does.
     let workers = args.workers.unwrap_or((threads / 4).max(1));
     if workers == 0 || workers > threads {
         return bad(format!("-w: from 1 to the threads ({threads})"));

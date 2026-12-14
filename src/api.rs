@@ -1,5 +1,5 @@
 //! The HTTP side: OpenAI's POST /v1/audio/transcriptions and GET /v1/models,
-//! and pktito's own POST /v1/audio/vad (a recording's speech, as pktito-c
+//! and pktito's own POST /v1/audio/vad (a recording's speech, as piquito-c
 //! segments finds it). Each request's work is the engine's; here are its
 //! form, its answer's format, and OpenAI's errors.
 //!
@@ -207,7 +207,7 @@ fn authorize(app: &Server, headers: &HeaderMap) -> Result<(), ApiError> {
 #[derive(Default)]
 struct Asked {
     language: Option<String>,
-    /// Piquito's own: pktito-c's --no-retry and --no-context, as false
+    /// Piquito's own: piquito-c's --no-retry and --no-context, as false
     retry: Option<bool>,
     context: Option<bool>,
 }
@@ -249,8 +249,8 @@ fn language(s: &str) -> Option<String> {
 }
 
 /// An upload's name as pktito_json names its file: what follows the last
-/// separator of the name the client gave, as pktito-c names a path's file,
-/// and "-", pktito-c's name for stdin, where it gave none
+/// separator of the name the client gave, as piquito-c names a path's file,
+/// and "-", piquito-c's name for stdin, where it gave none
 fn base_name(name: Option<&str>) -> String {
     let base = name.unwrap_or_default().rsplit(['/', '\\']).next();
     match base {
@@ -313,12 +313,12 @@ fn pick(app: &Server, name: &str, language: Option<&str>) -> Result<usize, ApiEr
     }
 }
 
-/// What a request asks of model m (pktito-c's transcribe_opts_of): the
+/// What a request asks of model m (piquito-c's transcribe_opts_of): the
 /// model's own transcription (pk_transcribe_defaults), the request's
 /// language told to a model that takes one, and its retry and context
 /// where it gave them. The language must be one the model writes; a model
 /// not told one (Parakeet writes what it hears) still has it as the
-/// transcript's, for its sentences' and captions' rules, as pktito-c's
+/// transcript's, for its sentences' and captions' rules, as piquito-c's
 /// --language is where it chose the model. What a model cannot take is
 /// refused with why, never passed over.
 fn opts_of(m: &Model, f: &Asked) -> Result<Opts, ApiError> {
@@ -557,7 +557,7 @@ async fn transcriptions(
     })
 }
 
-/// A recording's speech: Silero's segments with its defaults, as pktito-c
+/// A recording's speech: Silero's segments with its defaults, as piquito-c
 /// segments prints them, in seconds
 async fn vad(
     State(app): State<App>,

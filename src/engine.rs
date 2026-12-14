@@ -636,7 +636,7 @@ fn transcriber<'a>(
     if asr[model].is_none() {
         let m = &s.models[model];
         let mut a = Asr::new(m, s.workers[k].threads, s.config.fast, s.config.device);
-        // --gpu is a GPU or nothing, as pktito-c's is: a transcriber whose
+        // --gpu is a GPU or nothing, as piquito-c's is: a transcriber whose
         // GPU does not open is none, and its worker counts as failed
         if let (Some(t), Device::Gpu) = (a.as_mut(), s.config.device) {
             let (on, gpu) = t.gpu_open();

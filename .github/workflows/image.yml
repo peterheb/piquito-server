@@ -10,7 +10,7 @@ on:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  LIBPKTITO: fdabaaeb70fc68711c984aa7c077152faad66335 # libpktito main, 1.0.0-rc.1
+  LIBPKTITO: 798112e0b67370b55fda8a3775963db12fb0c165 # libpktito main: piquito-c, and threads within a CPU quota
 
 permissions:
   contents: read

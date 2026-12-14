@@ -1,4 +1,4 @@
-//! The HTTP side, a request at a time: each answer is pktito-c's for the
+//! The HTTP side, a request at a time: each answer is piquito-c's for the
 //! same recording - pktito_json its --json byte for byte (libpktito's
 //! tests/data/test.cohere-nano.json, test.v2.json and the rest), srt and
 //! vtt its --srt and --vtt, the VAD its segments - and OpenAI's formats
@@ -121,9 +121,9 @@ fn parting(got: &[u8], want: &[u8]) -> String {
 
 /// pktito_json of test.wav is tests/data's document for the model, less
 /// its "engine" line, and that line is this libpktito's version; and it is
-/// pktito-c --cpu --json's, byte for byte, the engine line and all
+/// piquito-c --cpu --json's, byte for byte, the engine line and all
 #[tokio::test]
-async fn pktito_json_is_pktito_cs_byte_for_byte() {
+async fn pktito_json_is_piquito_cs_byte_for_byte() {
     let wav = common::data("test.wav");
     let engine = format!("  \"engine\": {{\"version\": \"{}\"}},\n", ffi::version());
     for v in ["nano", "v2", "v3"] {
@@ -165,11 +165,11 @@ async fn pktito_json_is_pktito_cs_byte_for_byte() {
 }
 
 /// libpktito's tiny Cohere model, random weights: its words are control
-/// characters and pieces of characters, each written as pktito-c writes it
+/// characters and pieces of characters, each written as piquito-c writes it
 /// (tests/data/test.tiny-cohere.json), "bytes" for a piece that is no text
 /// alone
 #[tokio::test]
-async fn a_tiny_cohere_models_odd_text_is_pktito_cs() {
+async fn a_tiny_cohere_models_odd_text_is_piquito_cs() {
     let path = common::libpktito().join("tests/data/tiny-cohere.pkf");
     let Ok(m) = Model::load(&path) else { return };
     let app = app(vec![Arc::new(m)], false, None);
@@ -183,9 +183,9 @@ async fn a_tiny_cohere_models_odd_text_is_pktito_cs() {
     assert!(got == want, "{}", parting(&got, &want));
 }
 
-/// A Cohere model is told the language: pktito-c --language's document,
+/// A Cohere model is told the language: piquito-c --language's document,
 /// the language asked under "asked"; a Parakeet model is not, and the
-/// language is its transcript's alone, as pktito-c's --language is where it
+/// language is its transcript's alone, as piquito-c's --language is where it
 /// chose the model
 #[tokio::test]
 async fn the_language_is_asked_of_a_model_that_takes_one() {
@@ -225,7 +225,7 @@ async fn the_language_is_asked_of_a_model_that_takes_one() {
 }
 
 /// test.wav as two channels at 22.05 kHz, the right at half the left: what
-/// the server's reader mixes and resamples as pktito-c's does
+/// the server's reader mixes and resamples as piquito-c's does
 fn stereo_22k(wav: &[u8]) -> Vec<u8> {
     let pcm: Vec<i16> = wav[44..]
         .chunks(2)
@@ -253,7 +253,7 @@ fn stereo_22k(wav: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn another_rate_and_two_channels_are_pktito_cs() {
+async fn another_rate_and_two_channels_are_piquito_cs() {
     let Some(m) = common::model("v2") else { return };
     let wav = stereo_22k(&common::data("test.wav"));
     // named as the upload is, since the document names its file
@@ -278,7 +278,7 @@ async fn another_rate_and_two_channels_are_pktito_cs() {
 }
 
 #[tokio::test]
-async fn subtitles_are_pktito_cs() {
+async fn subtitles_are_piquito_cs() {
     let wav = common::data("test.wav");
     for v in ["nano", "v2", "v3"] {
         let Some(m) = common::model(v) else { continue };
@@ -302,7 +302,7 @@ async fn subtitles_are_pktito_cs() {
     }
 }
 
-/// OpenAI's text for test.wav: pktito-c's lines, its sentences, a space
+/// OpenAI's text for test.wav: piquito-c's lines, its sentences, a space
 /// between them
 fn cli_text(model: &str) -> String {
     let path = common::model_path(model);
@@ -318,7 +318,7 @@ fn cli_text(model: &str) -> String {
 }
 
 #[tokio::test]
-async fn openais_formats_carry_pktito_cs_text() {
+async fn openais_formats_carry_piquito_cs_text() {
     let Some(m) = common::model("v2") else { return };
     let wav = common::data("test.wav");
     let text = cli_text("v2");
@@ -398,7 +398,7 @@ async fn openais_formats_carry_pktito_cs_text() {
 async fn a_stream_is_the_text_sentence_by_sentence() {
     let wav = common::data("test.wav");
     let mut app = None;
-    // the multilingual models' sentences wait on their language as pktito-c's do
+    // the multilingual models' sentences wait on their language as piquito-c's do
     for v in ["nano", "v2", "v3"] {
         let Some(m) = common::model(v) else { continue };
         let a = app.insert(self::app(vec![m.clone()], false, None));
@@ -788,7 +788,7 @@ async fn other_formats_need_ffmpeg() {
 /// test.wav's answer byte for byte, the same samples; as AAC in an MP4
 /// indexed at its end, and as Opus in WebM, it is heard; a damaged M4A
 /// (tests/data/README) is a 400, and the worker hears the next request as
-/// pktito-c would; a recording longer than the server takes is a 400.
+/// piquito-c would; a recording longer than the server takes is a 400.
 #[tokio::test]
 async fn other_formats_through_ffmpeg() {
     let Some(m) = common::model("v2") else { return };

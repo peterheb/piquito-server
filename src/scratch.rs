@@ -4,7 +4,7 @@
 //! the kernel writes back and lets go of as memory runs short; an hour's
 //! samples are 230 MB, and an upload up to --max-upload-mb.
 //!
-//! The folder is pktito-c's (libpktito's pk_os_temp): TMPDIR, else
+//! The folder is piquito-c's (libpktito's pk_os_temp): TMPDIR, else
 //! /var/tmp, else /tmp, the first a file can be made in. A tmpfs there is
 //! memory again, so it should be a disk (DOCKER.md). A file has no name
 //! once open: Linux makes it with none (O_TMPFILE), elsewhere it is

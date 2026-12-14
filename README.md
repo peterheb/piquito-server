@@ -5,8 +5,8 @@ API (`POST /v1/audio/transcriptions`), so a program written for OpenAI's
 API can transcribe on your own machine instead. It runs the speech
 recognizers that Piquito runs, through libpktito, on the CPU, with no
 network needed (`--gpu` uses a Vulkan GPU on Linux instead). Each answer
-carries the transcript that libpktito's command-line program, `pktito-c`,
-gives the same recording, and its JSON is pktito-c's byte for byte.
+carries the transcript that libpktito's command-line program, `piquito-c`,
+gives the same recording, and its JSON is piquito-c's byte for byte.
 
 It is free and open source, under the MIT license, and runs on Linux and
 macOS.
