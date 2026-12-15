@@ -82,6 +82,13 @@ field; Parakeet finds the language itself.
   measurements behind its defaults, for contributors and agents.
 - [DOCKER.md](DOCKER.md): running it in a container.
 
+## Contributing
+
+Much of Piquito's code is written with AI coding tools, but the product is
+designed and curated by people. We welcome careful contributions in the
+spirit of the product: please read the
+[contributor guidelines](CONTRIBUTING.md) first.
+
 ## License
 
 The code is MIT (LICENSE). Each model file has its own licence: Cohere
