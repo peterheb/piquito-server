@@ -15,12 +15,12 @@ The image holds only the server. The model stays on the host and is mounted read
    docker build -f piquito-server/Dockerfile -t piquito-server .
    ```
 
-2. **Get a model.** https://piquito.net/docs/models lists every model on models.piquito.net with its SHA-256. This fetches Cohere Transcribe 2 nano, the one to start with, into `models` and checks it; `shasum -a 256 -c -` does the same check on a Mac. The model must be readable by everyone, since the server runs as uid 65532.
+2. **Get a model.** libpiquito's [models.json](https://github.com/peterheb/libpiquito/blob/main/models.json) lists every model on models.piquito.net with its SHA-256. This fetches Cohere Transcribe 2 nano, the one to start with, into `models` and checks it; `shasum -a 256 -c -` does the same check on a Mac. The model must be readable by everyone, since the server runs as uid 65532.
 
    ```sh
    mkdir -p models
-   curl -fL -o models/cohere-transcribe-2.0-nano.pkf https://models.piquito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
-   echo "964822bbf938176a58a5f4e111c4cc1c22ea3079c90dfc60325f11d502d2f238  models/cohere-transcribe-2.0-nano.pkf" | sha256sum -c -
+   curl -fL -o models/cohere-transcribe-2.0-nano.pkf https://models.piquito.net/b8c39da4045a/cohere-transcribe-2.0-nano.pkf
+   echo "b8c39da4045a8dc077ab4410500ca4d5475d05e85bfd41066ee5dc1bff4cbf7f  models/cohere-transcribe-2.0-nano.pkf" | sha256sum -c -
    chmod -R a+rX models
    ```
 
@@ -28,8 +28,8 @@ The image holds only the server. The model stays on the host and is mounted read
 
    | model                                       | file                        | SHA-256                                                            |
    | ------------------------------------------- | --------------------------- | ------------------------------------------------------------------ |
-   | Cohere Transcribe 2 (2B), 2.2 GB            | `cohere-transcribe-2.0.pkf` | `472947c2e7eba869c8ceffc9e1df807853cdbc53b4d789a6958b92d5295a5b78` |
-   | Parakeet Ultra, 25 European languages       | `parakeet-ultra.pkf`        | `e7f9345c8bfc257deb8686e510f7ee262243b84ded91289e6b5aeb75b9da0fc2` |
+   | Cohere Transcribe 2 (2B), 2.2 GB            | `cohere-transcribe-2.0.pkf` | `f5a1103fb47043f92bf512a7f69ce56c5d647d57de636faed545935fd0016ffd` |
+   | Parakeet Ultra, 25 European languages       | `parakeet-ultra.pkf`        | `87994e070ee533becbaea7dfef93db67d68aafa028905c556c0714ac3eba5270` |
    | Parakeet TDT 0.6B v2, English               | `parakeet-tdt-0.6b-v2.pkf`  | `8bfa6750b83cd7c447bad82057c7a12473563b72b3d35487fcca6da0786d83c7` |
    | Parakeet TDT 0.6B v3, 25 European languages | `parakeet-tdt-0.6b-v3.pkf`  | `35a59c9a433d4da2289640db93e73c42478b576e49a293090ef61b4ae595152a` |
 

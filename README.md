@@ -30,7 +30,7 @@ Fetch a model and serve it:
 
 ```sh
 curl -fL -o cohere-transcribe-2.0-nano.pkf \
-    https://models.piquito.net/964822bbf938/cohere-transcribe-2.0-nano.pkf
+    https://models.piquito.net/b8c39da4045a/cohere-transcribe-2.0-nano.pkf
 target/release/piquito-server -m cohere-transcribe-2.0-nano.pkf -t 8
 curl -s -F file=@talk.wav localhost:8000/v1/audio/transcriptions
 ```
