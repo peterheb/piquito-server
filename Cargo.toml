@@ -1,6 +1,6 @@
 [package]
 name = "piquito-server"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 edition = "2021"
 description = "Speech recognition over HTTP, OpenAI's transcription API, on libpiquito: the Cohere Transcribe and Parakeet models Piquito runs"
 license = "MIT"
