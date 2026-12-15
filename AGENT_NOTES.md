@@ -1,74 +1,74 @@
-# pktito-server: design and measurements
+# piquito-server: design and measurements
 
 This file is for agents and contributors: how the server works, why, and
 the measurements behind its defaults. README.md is the short version.
 
-pktito-server serves OpenAI's speech-to-text API
-(`POST /v1/audio/transcriptions`) over libpktito, the library behind
+piquito-server serves OpenAI's speech-to-text API
+(`POST /v1/audio/transcriptions`) over libpiquito, the library behind
 Piquito, with the recognizers Piquito runs: Cohere Transcribe 2 (nano and
 the 2B) and Parakeet (Ultra, and TDT 0.6B v2 and v3). It is meant for a
 machine with other work to do, such as an LLM beside it: the server takes
 the share of the cores it is given, and its requests share that. Each
-answer is the transcript `pktito-c` gives the same recording, its `--json`
+answer is the transcript `piquito-c` gives the same recording, its `--json`
 byte for byte and its text in OpenAI's formats.
 
 Most measurements below were taken with Parakeet v2 on pktito-server 0.9.6
-to 0.9.8 against libpktito 0.9.x, and each gives its date. libpktito 1.0
+to 0.9.8 against libpktito 0.9.x, and each gives its date. libpiquito 1.0
 changed the interface and the kernels but not how the server deals jobs to
 workers, so the shapes of those results hold while their speeds are the
 older library's. Figures taken on 1.0.0-rc.1 say so.
 
 ## Build
 
-The server needs libpktito 1.x. build.rs reads `PKTITO_VERSION` from the
-tree's core/pktito.h and refuses another major version, whose structs of
+The server needs libpiquito 1.x. build.rs reads `PIQUITO_VERSION` from the
+tree's core/piquito.h and refuses another major version, whose structs of
 the same names would link and be read wrong.
 
 ```sh
-cd libpktito && make libpktito.a
-cd ../pktito-server && cargo build --release       # PKTITO_DIR=... for a tree not at ../libpktito
+cd libpiquito && make libpiquito.a
+cd ../piquito-server && cargo build --release       # PIQUITO_DIR=... for a tree not at ../libpiquito
 ```
 
-src/ffi.rs mirrors core/pktito.h's structs field for field. tests/layout.rs
+src/ffi.rs mirrors core/piquito.h's structs field for field. tests/layout.rs
 asserts each struct's size and each field's offset, as Rust lays them out,
 in a C file compiled against the header, so a field the header adds, drops
 or moves fails the tests instead of corrupting what the server reads.
 
-- **Apple silicon:** libpktito's neon-sme backend (M4 and later) calls
+- **Apple silicon:** libpiquito's neon-sme backend (M4 and later) calls
   compiler-rt's SME routines, `__arm_tpidr2_save` among them, which rustc's
   link leaves out. build.rs links `libclang_rt.osx.a` from the runtime
-  folder of `$CC` (or `cc`), as pktito-app's build.rs does.
-- **Linux:** libpktito builds its Vulkan encoders (gpu/) by default and
+  folder of `$CC` (or `cc`), as the Piquito app's build.rs does.
+- **Linux:** libpiquito builds its Vulkan encoders (gpu/) by default and
   opens the Vulkan loader with `dlopen`, so build.rs links `-ldl`.
-  `make VULKAN=0 libpktito.a` leaves gpu/ out.
+  `make VULKAN=0 libpiquito.a` leaves gpu/ out.
 - **Windows** is not supported: the WAV reader takes an upload through
   `fmemopen`, which Windows does not have.
 
 DOCKER.md runs the server in a container. The image on GitHub's registry
 (linux/amd64 and linux/arm64) is built by .github/workflows/image.yml,
-against the libpktito commit it names.
+against the libpiquito commit it names.
 
 ## Run
 
-A model is one of libpktito's `.pkf` files: https://pktito.net/docs/models
-lists them on models.pktito.net with their SHA-256s.
+A model is one of libpiquito's `.pkf` files: https://piquito.net/docs/models
+lists them on models.piquito.net with their SHA-256s.
 
-| option               |                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `-m FILE.pkf`        | a recognizer's model to serve (repeatable); the first is the default                                   |
-| `-t N`               | total threads (default: one per core); a multiple of 4 gives every worker 4                            |
-| `-w N`               | workers, the threads dealt among them (default: one per 4 threads); a worker hears one chunk at a time |
-| `-l ADDR`            | address to listen on (127.0.0.1:8000)                                                                  |
-| `--api-key KEY`      | require `Authorization: Bearer KEY` on the API, `/v1` (or `PKTITO_API_KEY`)                            |
-| `--max-upload-mb MB` | largest upload (256)                                                                                   |
-| `--max-hours H`      | longest recording (4)                                                                                  |
-| `--max-requests N`   | most requests in progress (16); more get 503                                                           |
-| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")          |
-| `--fast`             | libpktito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                          |
-| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                     |
-| `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                     |
+| option               |                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-m FILE.pkf`        | a recognizer's model to serve (repeatable); the first is the default                                                                                    |
+| `-t N`               | total threads (default: one per core, and no more than a CPU quota such as Docker's `--cpus`, to the nearest CPU); a multiple of 4 gives every worker 4 |
+| `-w N`               | workers, the threads dealt among them (default: one per 4 threads); a worker hears one chunk at a time                                                  |
+| `-l ADDR`            | address to listen on (127.0.0.1:8000)                                                                                                                   |
+| `--api-key KEY`      | require `Authorization: Bearer KEY` on the API, `/v1` (or `PIQUITO_API_KEY`)                                                                            |
+| `--max-upload-mb MB` | largest upload (256)                                                                                                                                    |
+| `--max-hours H`      | longest recording (4)                                                                                                                                   |
+| `--max-requests N`   | most requests in progress (16); more get 503                                                                                                            |
+| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")                                                           |
+| `--fast`             | libpiquito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                                                                          |
+| `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                                                                      |
+| `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                                                                      |
 
-As with pktito-c, the server exits 2 for a command line it could act on on
+As with piquito-c, the server exits 2 for a command line it could act on on
 no machine, and 1 when it cannot start on this one. No option is accepted
 and then ignored.
 
@@ -81,7 +81,7 @@ and then ignored.
   does not run or is older than 6.0; an address that cannot be listened
   on; with `--gpu`, a model no GPU here runs.
 
-`PKTITO_API_KEY` is the one environment variable that spells an option,
+`PIQUITO_API_KEY` is the one environment variable that spells an option,
 since a key on the command line is visible to anyone who can list the
 machine's processes. `RUST_LOG=debug` says more; at `info`, each request
 logs its audio, its time and its speed.
@@ -89,7 +89,7 @@ logs its audio, its time and its speed.
 ## The models
 
 The server serves recognizers, from their whole `.pkf` files. What a model
-can be asked comes from libpktito (`pk_model_caps`), never from its name:
+can be asked comes from libpiquito (`pk_model_caps`), never from its name:
 
 |                                      | Cohere Transcribe 2 (nano, 2B)         | Parakeet (Ultra, v2, v3) |
 | ------------------------------------ | -------------------------------------- | ------------------------ |
@@ -104,13 +104,13 @@ request gets the model it names, or for another name (an OpenAI client's
 `whisper-1`) the first model that writes that language, or the first of
 all. The language must be one the model writes, or the request is a 400.
 
-- **A Cohere model is told it**, as pktito-c's `--language` tells it.
-  `pk_asr_check`'s refusal is a 400, and `pktito_json`'s `asked.language`
+- **A Cohere model is told it**, as piquito-c's `--language` tells it.
+  `pk_asr_check`'s refusal is a 400, and `piquito_json`'s `asked.language`
   records it.
 - **A Parakeet model is not told it.** It is still the transcript's
   language, which sets the rules for its sentences and captions, and
-  `asked.language` is null, as when pktito-c's `--language` chose the
-  model. pktito-c refuses `--language` with an explicit Parakeet `-m`
+  `asked.language` is null, as when piquito-c's `--language` chose the
+  model. piquito-c refuses `--language` with an explicit Parakeet `-m`
   (exit 2). The server accepts both, since OpenAI clients send both as a
   matter of course.
 
@@ -120,10 +120,10 @@ true on a model without one (`context` on a Cohere model) is a 400.
 ### Where it runs
 
 Every transcriber runs its encoder on the CPU unless `--gpu` is given. A
-libpktito transcriber starts in its auto mode, in which a build with Vulkan
+libpiquito transcriber starts in its auto mode, in which a build with Vulkan
 (the default on Linux) takes a GPU its probe finds faster. The CPU path is
 the reference, the same transcript to the byte on every machine, and a GPU
-gives one within about a word in a thousand of it (libpktito's README, "The
+gives one within about a word in a thousand of it (libpiquito's README, "The
 models"). A server's transcripts should not change with the hardware it
 lands on, so it calls `pk_asr_set_gpu(a, 0)` on every transcriber.
 
@@ -131,9 +131,9 @@ lands on, so it calls `pk_asr_set_gpu(a, 0)` on every transcriber.
 nothing. Before it listens, the server opens every model's GPU encoder
 (`pk_asr_gpu_open`), and exits 1 with the library's reason if one does not
 open: on macOS, built without Vulkan; in a container without the GPU's
-Vulkan driver; or with `PKTITO_GPU=0`, which overrides every mode. A worker
+Vulkan driver; or with `PIQUITO_GPU=0`, which overrides every mode. A worker
 whose transcriber cannot open its GPU counts as failed in `/health`. When
-a GPU fails partway through a request, libpktito drops it from that
+a GPU fails partway through a request, libpiquito drops it from that
 transcriber and the CPU encodes the rest; the server then lets the
 transcriber go, so that the next job makes one that opens the GPU again or
 leaves the worker failed. This path has been checked only on macOS, where
@@ -142,7 +142,7 @@ leaves the worker failed. This path has been checked only on macOS, where
 ## How requests share the threads
 
 The `-t` threads are dealt among `-w` workers, by default a worker for
-every 4 threads, as libpktito's lanes take a transcriber's threads. Where
+every 4 threads, as libpiquito's lanes take a transcriber's threads. Where
 they don't divide evenly, some workers get a thread more: 14 threads make 3
 workers, of 5, 5 and 4. Each worker has a transcriber of its own for each
 model, and the model itself is shared.
@@ -151,7 +151,7 @@ A request's work is a series of jobs:
 
 - **The plan.** The upload is decoded, then Silero's VAD runs over it and
   the chunks are cut (`pk_steps_new`), on the worker that takes the job.
-- **Its chunks.** Each chunk is a job, and so is each stretch libpktito's
+- **Its chunks.** Each chunk is a job, and so is each stretch libpiquito's
   retry hears again (`pk_steps_job`). Each is heard with `pk_asr_run` on
   whichever worker is free, with what the request asked of the model
   (`pk_ask`), and handed back with `pk_steps_put`.
@@ -162,20 +162,20 @@ about 30 s, at a time: a short request sent behind long ones waits for one
 chunk, and a request alone has every worker. Chunks finish in any order;
 `pk_steps_take` hands them back in order, with the bits `pk_asr_transcribe`
 gives. A recording's retries come one at a time, ahead of its next chunk,
-from a budget of 20% of its length (libpktito's core/transcribe.c,
+from a budget of 20% of its length (libpiquito's core/transcribe.c,
 `RETRY_SHARE`).
 
 What this costs a request alone:
 
 - **A recording of one chunk** is heard on one worker's threads.
 - **With `-w 1`**, one worker with every thread, a one-chunk request goes
-  as fast as through `pktito-c`, but a longer one is heard a chunk at a
+  as fast as through `piquito-c`, but a longer one is heard a chunk at a
   time, without the lanes, which ran AliceBench 1.22 times as fast on a
-  9950X's 16 threads (libpktito's core/pktito.h). With workers of 4
+  9950X's 16 threads (libpiquito's core/piquito.h). With workers of 4
   threads, a long request's chunks spread over the workers much as
-  `pktito-c`'s lanes take them.
+  `piquito-c`'s lanes take them.
 - **The plan** runs on one worker while the others wait. Its VAD was about
-  3.5% of a run, 0.007 s of 0.195 s on test.wav on a 9950X (libpktito's
+  3.5% of a run, 0.007 s of 0.195 s on test.wav on a 9950X (libpiquito's
   backend/avx2/CLIMB.md, 2026-11-02).
 
 ### On a GB10
@@ -193,9 +193,9 @@ length over the batch's wall time:
 | 5    | 4            | 197-211x  | 211-218x | 211-215x | 215x     | 2.64 s                           |
 
 Each row is level from 1 request to 8: requests at once cost nothing.
-pktito-c heard chapters 1 to 4 at 201 to 218x on the same threads, and on
+piquito-c heard chapters 1 to 4 at 201 to 218x on the same threads, and on
 the X925s alone two workers of 5 took 4.06 to 4.17 s on chapter 2 against
-pktito-c's 4.05 to 4.09 s. One worker with every thread is the slowest:
+piquito-c's 4.05 to 4.09 s. One worker with every thread is the slowest:
 each pass waits on the A725s, and one 10-thread worker on the X925s took
 4.60 s on chapter 2 against 5.93 s on all 20 cores. A request alone, warm,
 best of 5:
@@ -240,7 +240,7 @@ server kept busy hears more with `-w` at half the threads, or all of them.
 ### Threads in fours
 
 Give `-t` as a multiple of 4, so that every worker has 4 threads, the width
-of libpktito's lanes. On the same GB10, `tools/bench.py --passes 3
+of libpiquito's lanes. On the same GB10, `tools/bench.py --passes 3
 --at-once 4` (v2, AliceBench through ffmpeg 6.1.1, 8.94 hours of audio,
 2026-11-04):
 
@@ -282,16 +282,16 @@ MB of page cache included.
 
 So beside an LLM, give the server a few cores (`-t 4` cost it 1.4% at most
 here and heard 66-70x), don't pin it, and under a CPU mask set `-t` as well,
-though libpktito counts only the cores in the mask. Measure your own. A
+though libpiquito counts only the cores in the mask. Measure your own. A
 systemd unit for that, with the request limits from Memory:
 
 ```ini
 [Unit]
-Description=pktito-server: speech to text on the CPU
+Description=piquito-server: speech to text on the CPU
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/pktito-server -m /srv/pktito/cohere-transcribe-2.0-nano.pkf -t 4 \
+ExecStart=/usr/local/bin/piquito-server -m /srv/piquito/cohere-transcribe-2.0-nano.pkf -t 4 \
     --max-requests 4 --max-hours 1 --max-upload-mb 128 -l 127.0.0.1:8000
 DynamicUser=yes
 MemoryMax=3G
@@ -337,7 +337,7 @@ every format, uploads that are not audio, clients that hang up), its
 resident memory stayed between 878 and 895 MB.
 
 An upload is written to a scratch file as it comes in. A WAV or AIFF is
-read from there a stretch at a time, as pktito-c reads a file
+read from there a stretch at a time, as piquito-c reads a file
 (`pk_wav_seekable`); anything else goes through ffmpeg, whose samples,
 resampled to 16 kHz, go to a second scratch file, 230 MB an hour. A file's
 pages are page cache, which the kernel writes back and lets go of as memory
@@ -398,7 +398,7 @@ clean file pages (smaps), which the kernel can drop like page cache.
   `auto` is none. A model that does not write it is a 400; a Cohere model
   is told it ("The models").
 - `response_format`: `json` (the default), `text`, `srt`, `vtt`,
-  `verbose_json` or `pktito_json`.
+  `verbose_json` or `piquito_json`.
 - `timestamp_granularities[]`: with `verbose_json`, `segment` (the
   default), `word`, or both.
 - `stream`: `true` sends server-sent events, OpenAI's
@@ -406,14 +406,14 @@ clean file pages (smaps), which the kernel can drop like page cache.
   that runs on waits for the chunk that ends it), then
   `transcript.text.done`.
 - `retry`, `context`: Piquito's own, each the model's by default. `false`
-  is pktito-c's `--no-retry` or `--no-context`; `true` on a model without
+  is piquito-c's `--no-retry` or `--no-context`; `true` on a model without
   it is a 400.
 - `prompt`, `temperature`: read and left, since no model here takes words
   to expect or samples its output.
 
-**Audio.** WAV and AIFF go through libpktito's own reader and resampler,
-any rate and channel count brought to 16 kHz mono, as in pktito-c: a
-stereo 22.05 kHz WAV gives pktito-c's `pktito_json` bytes (tests/api.rs).
+**Audio.** WAV and AIFF go through libpiquito's own reader and resampler,
+any rate and channel count brought to 16 kHz mono, as in piquito-c: a
+stereo 22.05 kHz WAV gives piquito-c's `piquito_json` bytes (tests/api.rs).
 Anything else is read only through the ffmpeg given with `--ffmpeg PATH`,
 6.0 or later, and is a 400 that says so without one. The server looks for
 no ffmpeg on PATH and updates none: its build, codecs and fixes are the
@@ -432,9 +432,9 @@ decoding needs, so that what a damaged file does to it stays there:
 - stopped when the audio passes `--max-hours`, when it writes nothing for
   30 s, or when it has run for twice its CPU seconds.
 
-It writes the first audio stream as float WAV to a pipe, which libpktito's
+It writes the first audio stream as float WAV to a pipe, which libpiquito's
 reader resamples into a scratch file: a FLAC of test.wav gives test.wav's
-`pktito_json` byte for byte (tests/api.rs). Its arguments are options
+`piquito_json` byte for byte (tests/api.rs). Its arguments are options
 ffmpeg has long had, so it can be updated apart from the server:
 `-nostdin -hide_banner -loglevel error -threads 1 -protocol_whitelist fd -i
 fd: -map 0:a:0 -c:a pcm_f32le -f wav pipe:1`.
@@ -454,14 +454,14 @@ files and took 4 to 16 GB on others of 53 KB (fuzzed 2026-11-04). Of the
 refused 11,557 with a 400 giving ffmpeg's reason, with no 500, no dropped
 connection, none over 0.3 s and 659 MB at most.
 
-**The formats.** Each is built from the words libpktito gives a chunk
+**The formats.** Each is built from the words libpiquito gives a chunk
 (`pk_twords`), never from tokens, which have no times of their own in a
 Cohere model. A word ends no later than its chunk or the next word's start.
 
 - `json` is `{"text": ...}`: the sentences `pk_sentences` finds, which
-  pktito-c prints a line each, joined by spaces. `text` is that and a
+  piquito-c prints a line each, joined by spaces. `text` is that and a
   newline.
-- `srt` and `vtt` are pktito-c's `--srt` and `--vtt`: `pk_captions`' cues,
+- `srt` and `vtt` are piquito-c's `--srt` and `--vtt`: `pk_captions`' cues,
   one or two lines of 42 characters (16 full-width in Japanese and Korean,
   18 in Chinese).
 - `verbose_json` is OpenAI's `task`, `language` (its English name),
@@ -471,8 +471,8 @@ Cohere model. A word ends no later than its chunk or the next word's start.
   `start`, `end`. Whisper's `avg_logprob`, `compression_ratio`,
   `no_speech_prob`, `seek` and `temperature` are left out, since no model
   here has anything they measure.
-- `pktito_json` is pktito-c's `--json`, the document `piquito/1`
-  (libpktito's docs/API-1.0.md), byte for byte: the engine's version; the
+- `piquito_json` is piquito-c's `--json`, the document `piquito/1`
+  (libpiquito's docs/API-1.0.md), byte for byte: the engine's version; the
   model's name, file digest and family; the file's name (the upload's, or
   `-`) and length; `asked`, what shaped the transcript; the language;
   what the times are multiples of; `segments`, the sentences with their
@@ -483,7 +483,7 @@ Cohere model. A word ends no later than its chunk or the next word's start.
   millisecond.
 
 **The other endpoints.** `POST /v1/audio/vad` takes `file` (and `model`,
-for its VAD) and answers with pktito-c `segments`' speech in seconds:
+for its VAD) and answers with piquito-c `segments`' speech in seconds:
 `{"duration": 60.0, "segments": [{"start": 0.002, "end": 2.046}, ...]}`
 for test.wav. `GET /v1/models` and `GET /v1/models/{id}` are OpenAI's, with
 `owned_by` the model file's credit (`Cohere`, `NVIDIA`).
@@ -543,24 +543,24 @@ the port to the clients and monitors alone (DOCKER.md's `-p`).
   ```
 
 - `GET /ping` is `/health`'s status alone, with no body.
-- `GET /version` is the server's version and libpktito's:
-  `{"version": "1.0.0-rc.1", "libpktito": "1.0.0-rc.1"}`.
+- `GET /version` is the server's version and libpiquito's:
+  `{"version": "1.0.0-rc.1", "libpiquito": "1.0.0-rc.1"}`.
 - `GET /metrics` is Prometheus's text format, named as vLLM's and SGLang's
   are, and as vLLM's own where the measure is the same:
 
-| metric                                                   |                                                                                   |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `pktito:audio_seconds_total{model_name}`                 | audio transcribed, in seconds; its rate is the speed                              |
-| `pktito:audio_pending_seconds`                           | audio decoded and not yet transcribed; over the speed, how long it will take      |
-| `pktito:e2e_request_latency_seconds{model_name}`         | a histogram of the transcriptions' times, from upload in hand to last chunk heard |
-| `pktito:num_requests_running`                            | requests begun: decoded, cut into chunks, or their chunks heard                   |
-| `pktito:num_requests_waiting`                            | requests holding a slot and not yet begun                                         |
-| `pktito:max_requests`                                    | `--max-requests`, the slots                                                       |
-| `pktito:http_requests_total{route,code}`                 | the API's answers, by route and status                                            |
-| `pktito:workers{state}`                                  | the workers `idle`, `busy` or `failed`                                            |
-| `pktito:threads`                                         | `-t`                                                                              |
-| `pktito:server_info{version,libpktito,backend,compiler}` | always 1                                                                          |
-| `process_start_time_seconds`                             | when the server started                                                           |
+| metric                                                     |                                                                                   |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `piquito:audio_seconds_total{model_name}`                  | audio transcribed, in seconds; its rate is the speed                              |
+| `piquito:audio_pending_seconds`                            | audio decoded and not yet transcribed; over the speed, how long it will take      |
+| `piquito:e2e_request_latency_seconds{model_name}`          | a histogram of the transcriptions' times, from upload in hand to last chunk heard |
+| `piquito:num_requests_running`                             | requests begun: decoded, cut into chunks, or their chunks heard                   |
+| `piquito:num_requests_waiting`                             | requests holding a slot and not yet begun                                         |
+| `piquito:max_requests`                                     | `--max-requests`, the slots                                                       |
+| `piquito:http_requests_total{route,code}`                  | the API's answers, by route and status                                            |
+| `piquito:workers{state}`                                   | the workers `idle`, `busy` or `failed`                                            |
+| `piquito:threads`                                          | `-t`                                                                              |
+| `piquito:server_info{version,libpiquito,backend,compiler}` | always 1                                                                          |
+| `process_start_time_seconds`                               | when the server started                                                           |
 
 ## Benchmarking
 
@@ -574,41 +574,41 @@ server's own machine with nothing else busy, and give `-t` and `-w` with the
 figure. It needs Python 3.8 or later.
 
 ```sh
-pktito-server -m cohere-transcribe-2.0-nano.pkf --ffmpeg /usr/bin/ffmpeg &
+piquito-server -m cohere-transcribe-2.0-nano.pkf --ffmpeg /usr/bin/ffmpeg &
 python3 tools/bench.py              # --passes, --at-once, --url, --dir, --save
 ```
 
 ## Checking
 
-`PKTITO_DIR=../libpktito cargo test --release` needs the tree's built
-`pktito-c` and its models (models/cohere-transcribe-2.0-nano.pkf,
+`PIQUITO_DIR=../libpiquito cargo test --release` needs the tree's built
+`piquito-c` and its models (models/cohere-transcribe-2.0-nano.pkf,
 parakeet-tdt-0.6b-v2.pkf and v3); a test whose model is missing returns
 without checking. The tests hold:
 
-- **tests/api.rs:** `pktito_json` of test.wav for nano, v2 and v3 (and v2
-  and v3 in fast mode) against libpktito's tests/data documents, less their
-  `engine` line, and against pktito-c `--cpu --json`; nano told the
-  language against pktito-c `--language`; libpktito's tiny Cohere model,
+- **tests/api.rs:** `piquito_json` of test.wav for nano, v2 and v3 (and v2
+  and v3 in fast mode) against libpiquito's tests/data documents, less their
+  `engine` line, and against piquito-c `--cpu --json`; nano told the
+  language against piquito-c `--language`; libpiquito's tiny Cohere model,
   whose words are control characters and pieces of characters, against
   tests/data/test.tiny-cohere.json; a stereo 22.05 kHz WAV; `srt`, `vtt`,
-  the VAD, OpenAI's formats and the stream against pktito-c; the errors,
+  the VAD, OpenAI's formats and the stream against piquito-c; the errors,
   the key and the models, and what a model cannot take; the monitoring
   endpoints; and ffmpeg's formats, a damaged M4A and a recording too long
-  (with an ffmpeg of 6.0 or later, `PKTITO_FFMPEG` or on PATH).
-- **tests/engine.rs:** requests at once, each against pktito-c; a short
+  (with an ffmpeg of 6.0 or later, `PIQUITO_FFMPEG` or on PATH).
+- **tests/engine.rs:** requests at once, each against piquito-c; a short
   request done before long ones; a caller that goes; what cannot be heard;
   slots held from before the upload; a job that panics; silence; the
   health; transcribers let go when idle and made again.
 - **tests/serve.rs:** the connections' timeouts, a stopped upload's 408,
   and the 503 before an upload.
-- **tests/layout.rs:** src/ffi.rs against core/pktito.h and core/wav.h.
+- **tests/layout.rs:** src/ffi.rs against core/piquito.h and core/wav.h.
 - **The unit tests:** the JSON writer's times, strings and token pieces
-  against pktito-c's (`sb_time`, `sb_str`, `utf8_whole`).
+  against piquito-c's (`sb_time`, `sb_str`, `utf8_whole`).
 
 Beyond the tests, on the M4 Pro with libpktito 1.0.0-rc.1 (2026-12-13), the
-release build over HTTP at its default 12 threads gave pktito-c `--cpu
+release build over HTTP at its default 12 threads gave piquito-c `--cpu
 --json`'s bytes for AliceBench chapter 1 (640.5 s) with nano (23 chunks)
-and v2 (24), and pktito-c's `--srt` and `--vtt` with nano, v2 and v3.
+and v2 (24), and piquito-c's `--srt` and `--vtt` with nano, v2 and v3.
 
 Before each commit: `scripts/fmt.sh` (cargo fmt, prettier 3.6.2 and ruff
 0.14.3 at their defaults; `--check` changes nothing and exits 1 if a file
@@ -616,7 +616,7 @@ isn't formatted) and `cargo clippy --all-targets -- -D warnings`.
 
 ## License
 
-The code is MIT, as libpktito's is. Each model file carries its own
+The code is MIT, as libpiquito's is. Each model file carries its own
 licence: Cohere Transcribe 2 is Cohere's, under Apache-2.0; Parakeet Ultra
 (Moondream's) and Parakeet v2 and v3 (NVIDIA's) are under CC-BY-4.0; Silero
 VAD, inside each file, is MIT. LICENSE has the details.

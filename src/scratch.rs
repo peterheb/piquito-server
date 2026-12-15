@@ -4,7 +4,7 @@
 //! the kernel writes back and lets go of as memory runs short; an hour's
 //! samples are 230 MB, and an upload up to --max-upload-mb.
 //!
-//! The folder is pktito-c's (libpktito's pk_os_temp): TMPDIR, else
+//! The folder is piquito-c's (libpiquito's pk_os_temp): TMPDIR, else
 //! /var/tmp, else /tmp, the first a file can be made in. A tmpfs there is
 //! memory again, so it should be a disk (DOCKER.md). A file has no name
 //! once open: Linux makes it with none (O_TMPFILE), elsewhere it is
@@ -119,7 +119,7 @@ fn named(dir: &std::path::Path) -> io::Result<File> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     let p = dir.join(format!(
-        "pktito-server-{}-{}-{nanos}",
+        "piquito-server-{}-{}-{nanos}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
@@ -163,12 +163,12 @@ mod tests {
     /// cannot be opened again through /proc
     #[test]
     fn a_scratch_file_is_nameless_and_holds_its_bytes() {
-        let f = of(b"pktito").unwrap();
+        let f = of(b"piquito").unwrap();
         let m = f.metadata().unwrap();
         assert_eq!(m.nlink(), 0);
-        let mut back = [0u8; 6];
+        let mut back = [0u8; 7];
         f.read_exact_at(&mut back, 0).unwrap();
-        assert_eq!(&back, b"pktito");
+        assert_eq!(&back, b"piquito");
         #[cfg(target_os = "linux")]
         assert_eq!(m.mode() & 0o777, 0);
     }

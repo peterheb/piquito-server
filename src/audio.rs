@@ -2,8 +2,8 @@
 //! stretch at a time from disk (src/scratch.rs) as the library asks for
 //! them (pk_audio), not held in memory whole.
 //!
-//! WAV and AIFF go through libpktito's own reader and resampler, the ones
-//! pktito-c reads a file with, and as it reads one: from the file, seeking
+//! WAV and AIFF go through libpiquito's own reader and resampler, the ones
+//! piquito-c reads a file with, and as it reads one: from the file, seeking
 //! to each stretch (pk_wav_seekable, pk_wav_seek) and resampling the window
 //! of input that stretch needs (pk_resampler_seek), so that a WAV's
 //! transcript here is the CLI's byte for byte. Anything else goes to the
@@ -29,7 +29,7 @@ pub enum AudioError {
     TooLong(f64),
 }
 
-/// Frames pktito-c reads at a time (core/cli.c, READ_FRAMES); the
+/// Frames piquito-c reads at a time (core/cli.c, READ_FRAMES); the
 /// resampler's output is the same however the input is cut, and this keeps
 /// to the CLI's calls anyway.
 const READ_FRAMES: usize = 16384;
@@ -110,7 +110,7 @@ fn too_long(n: u64, rate: u32, max_samples: usize) -> Result<(), AudioError> {
     Ok(())
 }
 
-/// libpktito's reader on a WAV or AIFF that can seek, as pktito-c's
+/// libpiquito's reader on a WAV or AIFF that can seek, as piquito-c's
 /// file_read reads one (core/cli.c)
 struct WavFile {
     w: *mut PkWav,
@@ -155,7 +155,7 @@ impl WavFile {
         if unsafe { ffi::pk_wav_seekable(w, &mut frames) } != 0 {
             return Err(AudioError::Unreadable("cannot read the upload".into()));
         }
-        // cut short, as a read to its end would find it: pktito-c warns,
+        // cut short, as a read to its end would find it: piquito-c warns,
         // and keeps the samples there are
         if unsafe { ffi::pk_wav_status(w, err.as_mut_ptr(), err.len()) } != 0 {
             tracing::warn!("{}: {}", name.to_string_lossy(), ffi::message(&err));
@@ -216,7 +216,7 @@ impl Drop for WavFile {
     }
 }
 
-/// libpktito's reader on f, a WAV or AIFF read front to back, to `rate` Hz
+/// libpiquito's reader on f, a WAV or AIFF read front to back, to `rate` Hz
 /// mono, into a scratch file; progress is told after each block
 pub(crate) fn spool(
     f: *mut libc::FILE,
@@ -265,7 +265,7 @@ pub(crate) fn spool(
                 break;
             }
         }
-        // pktito-c warns of a reader's error after the samples and keeps them
+        // piquito-c warns of a reader's error after the samples and keeps them
         if unsafe { ffi::pk_wav_status(w, err.as_mut_ptr(), err.len()) } != 0 {
             tracing::warn!("{}: {}", name.to_string_lossy(), ffi::message(&err));
         }

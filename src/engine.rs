@@ -6,7 +6,7 @@
 //! the next job of the request whose turn it is, and that request's turn
 //! goes to the back, so the requests share the workers job by job: a short
 //! request waits for a chunk, not for a long one, and a request alone has
-//! every worker, its chunks heard several at once as libpktito's lanes hear
+//! every worker, its chunks heard several at once as libpiquito's lanes hear
 //! them (core/asr.c, run_lanes). The chunks come back in any order and go
 //! out in order (pk_steps_take), the bits pk_asr_transcribe gives.
 //!
@@ -51,7 +51,7 @@ pub struct Config {
     /// Workers, the threads dealt among them (deal): a worker's
     /// transcriber's pool, the worker one of them
     pub workers: usize,
-    /// libpktito's fast mode (pk_asr_set_fast_mode), in every transcriber
+    /// libpiquito's fast mode (pk_asr_set_fast_mode), in every transcriber
     /// of a model that has one
     pub fast: bool,
     /// Where every transcriber's encoder runs: the CPU, or with --gpu a GPU
@@ -101,7 +101,7 @@ pub enum Event {
     Failed(Failure),
 }
 
-/// What a run that libpktito stopped says: memory ran out, or a stretch of
+/// What a run that libpiquito stopped says: memory ran out, or a stretch of
 /// the recording could not be read back from its scratch file
 const LOST: &str = "out of memory, or the recording unreadable from disk";
 
@@ -482,7 +482,7 @@ impl Engine {
             .map(|k| {
                 let s = shared.clone();
                 std::thread::Builder::new()
-                    .name(format!("pktito-worker-{k}"))
+                    .name(format!("piquito-worker-{k}"))
                     .spawn(move || work(s, k))
                     .expect("a worker thread")
             })
@@ -636,7 +636,7 @@ fn transcriber<'a>(
     if asr[model].is_none() {
         let m = &s.models[model];
         let mut a = Asr::new(m, s.workers[k].threads, s.config.fast, s.config.device);
-        // --gpu is a GPU or nothing, as pktito-c's is: a transcriber whose
+        // --gpu is a GPU or nothing, as piquito-c's is: a transcriber whose
         // GPU does not open is none, and its worker counts as failed
         if let (Some(t), Device::Gpu) = (a.as_mut(), s.config.device) {
             let (on, gpu) = t.gpu_open();
@@ -752,7 +752,7 @@ fn work(s: Arc<Shared>, k: usize) {
         let id = w.id();
         me.busy.store(true, Relaxed);
         // A job that panics fails its request, and the worker goes on. Its
-        // transcribers are whole: a panic is Rust's, between libpktito's
+        // transcribers are whole: a panic is Rust's, between libpiquito's
         // calls, never inside one.
         let job = AssertUnwindSafe(|| match w {
             Work::Plan {

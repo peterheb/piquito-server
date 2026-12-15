@@ -24,7 +24,7 @@
 //! runs not dumpable.
 //!
 //! It writes the first audio stream as float WAV at its own rate to a pipe,
-//! which libpktito's reader takes front to back: the channels' mean,
+//! which libpiquito's reader takes front to back: the channels' mean,
 //! resampled to 16 kHz as a whole uploaded WAV is, into a scratch file of
 //! its own that the model's stretches are read from. It is stopped when the audio passes
 //! --max-hours, and by a watchdog when it writes nothing for STALL. Its
@@ -163,7 +163,7 @@ impl Ffmpeg {
             .map_err(|e| fail(format!("cannot run ffmpeg: {e}")))?;
         let pid = child.id();
         let errs = std::thread::Builder::new()
-            .name("pktito-ffmpeg".into())
+            .name("piquito-ffmpeg".into())
             .spawn(move || {
                 let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
                 while let Ok(n @ 1..) = stderr.read(&mut buf) {
@@ -182,7 +182,7 @@ impl Ffmpeg {
         let watcher = {
             let w = w.clone();
             std::thread::Builder::new()
-                .name("pktito-ffmpeg".into())
+                .name("piquito-ffmpeg".into())
                 .spawn(move || watch(&w, pid, all))
         };
         let (Ok(errs), Ok(watcher)) = (errs, watcher) else {
@@ -191,7 +191,7 @@ impl Ffmpeg {
             return Err(fail("no thread to watch ffmpeg with".into()));
         };
 
-        // libpktito's reader on its output, into a scratch file
+        // libpiquito's reader on its output, into a scratch file
         let out = out.into_raw_fd();
         let f = unsafe { libc::fdopen(out, c"r".as_ptr()) };
         let read = if f.is_null() {

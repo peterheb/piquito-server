@@ -1,5 +1,5 @@
 //! The HTTP side: OpenAI's POST /v1/audio/transcriptions and GET /v1/models,
-//! and pktito's own POST /v1/audio/vad (a recording's speech, as pktito-c
+//! and Piquito's own POST /v1/audio/vad (a recording's speech, as piquito-c
 //! segments finds it). Each request's work is the engine's; here are its
 //! form, its answer's format, and OpenAI's errors.
 //!
@@ -207,7 +207,7 @@ fn authorize(app: &Server, headers: &HeaderMap) -> Result<(), ApiError> {
 #[derive(Default)]
 struct Asked {
     language: Option<String>,
-    /// Piquito's own: pktito-c's --no-retry and --no-context, as false
+    /// Piquito's own: piquito-c's --no-retry and --no-context, as false
     retry: Option<bool>,
     context: Option<bool>,
 }
@@ -219,7 +219,7 @@ struct Asked {
 struct Form {
     /// The upload, in a scratch file (src/scratch.rs)
     file: Option<std::fs::File>,
-    /// Its name as the client gave it, for pktito_json's "file"
+    /// Its name as the client gave it, for piquito_json's "file"
     file_name: Option<String>,
     model: String,
     asked: Asked,
@@ -248,9 +248,9 @@ fn language(s: &str) -> Option<String> {
     (!l.is_empty() && l != "auto").then(|| l.to_string())
 }
 
-/// An upload's name as pktito_json names its file: what follows the last
-/// separator of the name the client gave, as pktito-c names a path's file,
-/// and "-", pktito-c's name for stdin, where it gave none
+/// An upload's name as piquito_json names its file: what follows the last
+/// separator of the name the client gave, as piquito-c names a path's file,
+/// and "-", piquito-c's name for stdin, where it gave none
 fn base_name(name: Option<&str>) -> String {
     let base = name.unwrap_or_default().rsplit(['/', '\\']).next();
     match base {
@@ -313,12 +313,12 @@ fn pick(app: &Server, name: &str, language: Option<&str>) -> Result<usize, ApiEr
     }
 }
 
-/// What a request asks of model m (pktito-c's transcribe_opts_of): the
+/// What a request asks of model m (piquito-c's transcribe_opts_of): the
 /// model's own transcription (pk_transcribe_defaults), the request's
 /// language told to a model that takes one, and its retry and context
 /// where it gave them. The language must be one the model writes; a model
 /// not told one (Parakeet writes what it hears) still has it as the
-/// transcript's, for its sentences' and captions' rules, as pktito-c's
+/// transcript's, for its sentences' and captions' rules, as piquito-c's
 /// --language is where it chose the model. What a model cannot take is
 /// refused with why, never passed over.
 fn opts_of(m: &Model, f: &Asked) -> Result<Opts, ApiError> {
@@ -462,7 +462,7 @@ fn plain(content_type: &'static str, body: String) -> Response {
     ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
-const FORMATS: &str = "json, text, srt, vtt, verbose_json or pktito_json";
+const FORMATS: &str = "json, text, srt, vtt, verbose_json or piquito_json";
 
 async fn transcriptions(
     State(app): State<App>,
@@ -478,7 +478,7 @@ async fn transcriptions(
     let format = f.response_format.clone().unwrap_or_else(|| "json".into());
     if !matches!(
         format.as_str(),
-        "json" | "text" | "srt" | "vtt" | "verbose_json" | "pktito_json"
+        "json" | "text" | "srt" | "vtt" | "verbose_json" | "piquito_json"
     ) {
         return Err(ApiError::invalid(
             "response_format",
@@ -552,12 +552,12 @@ async fn transcriptions(
         }
         _ => plain(
             "application/json",
-            format::pktito_json(&t).ok_or_else(no_memory)?,
+            format::piquito_json(&t).ok_or_else(no_memory)?,
         ),
     })
 }
 
-/// A recording's speech: Silero's segments with its defaults, as pktito-c
+/// A recording's speech: Silero's segments with its defaults, as piquito-c
 /// segments prints them, in seconds
 async fn vad(
     State(app): State<App>,
@@ -588,7 +588,7 @@ async fn vad(
 
 fn model_json(m: &Model) -> Value {
     let owner = if m.credit.is_empty() {
-        "pktito"
+        "piquito"
     } else {
         m.credit.as_str()
     };
@@ -655,9 +655,9 @@ async fn ping(State(app): State<App>) -> StatusCode {
     status(app.engine.workers_now().health()).1
 }
 
-/// The server's version, and libpktito's
+/// The server's version, and libpiquito's
 async fn version() -> Json<Value> {
-    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "libpktito": ffi::version() }))
+    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "libpiquito": ffi::version() }))
 }
 
 async fn prometheus(State(app): State<App>) -> Response {

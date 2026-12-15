@@ -1,10 +1,10 @@
-//! The answers. pktito_json is pktito-c --json's document, piquito/1, byte
+//! The answers. piquito_json is piquito-c --json's document, piquito/1, byte
 //! for byte (core/cli.c, json_doc), so that an answer here compares with
-//! the CLI's (tests/api.rs holds it to libpktito's tests/data/test.v2.json,
-//! test.cohere-nano.json and the rest), and srt and vtt are pktito-c --srt's
+//! the CLI's (tests/api.rs holds it to libpiquito's tests/data/test.v2.json,
+//! test.cohere-nano.json and the rest), and srt and vtt are piquito-c --srt's
 //! and --vtt's: the same words, times, cues and characters. json, text and
 //! verbose_json are OpenAI's. Their text is the transcript's sentences
-//! (pk_sentences), the lines pktito-c prints, with a space between them;
+//! (pk_sentences), the lines piquito-c prints, with a space between them;
 //! verbose_json's segments are those sentences.
 //!
 //! Everything here works on words, a chunk's text and times as any model
@@ -21,7 +21,7 @@ use std::fmt::Write;
 #[derive(Clone, Debug)]
 pub struct Word {
     pub tw: TWord,
-    /// Its end as pktito-c writes it (core/cli.c, word_ends): at its last
+    /// Its end as piquito-c writes it (core/cli.c, word_ends): at its last
     /// token's, but no later than its chunk's, nor the next word's start,
     /// and no earlier than its own start
     pub wend: i64,
@@ -54,13 +54,13 @@ pub struct Heard {
 }
 
 /// A sample of the recording in milliseconds, a half rounded up, as
-/// pk_twords and pktito-c's ms_of reckon it
+/// pk_twords and piquito-c's ms_of reckon it
 fn ms_of(sample: i64, rate: u32) -> i64 {
     let rate = rate as i64;
     (sample * 1000 + rate / 2) / rate
 }
 
-/// A chunk as pktito-c keeps it (core/cli.c, print_chunk): its words with
+/// A chunk as piquito-c keeps it (core/cli.c, print_chunk): its words with
 /// their times in the recording, and where each ends
 pub fn heard(m: &Model, c: &Chunk) -> Heard {
     let h = &c.heard;
@@ -107,7 +107,7 @@ pub struct Transcript<'a> {
     /// What it was transcribed with, as asked of the model
     pub opts: Opts,
     /// The language the request named: asked of a model that takes one
-    /// (opts.ask), and the transcript's either way, as pktito-c --language
+    /// (opts.ask), and the transcript's either way, as piquito-c --language
     /// is where it chose a model that is not told one
     pub language: Option<String>,
     pub chunks: Vec<Heard>,
@@ -186,7 +186,7 @@ fn joined<'a>(words: impl Iterator<Item = &'a TWord>) -> String {
     s
 }
 
-/// A recording's sentences as its chunks come, as pktito-c prints them
+/// A recording's sentences as its chunks come, as piquito-c prints them
 /// (core/cli.c, print_sentences). A sentence that runs on into the next
 /// chunk waits for it. The language is the request's, the English
 /// model's, or what the words so far say once they say it.
@@ -197,7 +197,7 @@ pub struct Sentences {
     /// The words in no sentence yet
     tail: Vec<Word>,
     /// A sentence with no text is one too: the document's, where the
-    /// lines pktito-c prints leave it out
+    /// lines piquito-c prints leave it out
     empty: bool,
 }
 
@@ -254,7 +254,7 @@ impl Sentences {
     }
 }
 
-/// pktito-c's sb_str: '"', '\' and the control characters JSON names
+/// piquito-c's sb_str: '"', '\' and the control characters JSON names
 /// escaped by name, the other control characters as \u00XX, the rest as it
 /// is
 fn json_str(s: &mut String, t: &str) {
@@ -279,7 +279,7 @@ fn json_str(s: &mut String, t: &str) {
     s.push('"');
 }
 
-/// pktito-c's sb_time: seconds to the millisecond, in the fewest digits
+/// piquito-c's sb_time: seconds to the millisecond, in the fewest digits
 /// that read back the same ("60", "0.5", "21.793")
 fn time(s: &mut String, x: f64) {
     let mut ms = (x * 1000.0).round() as i64;
@@ -299,7 +299,7 @@ fn time_ms(s: &mut String, ms: i64) {
     time(s, ms as f64 / 1000.0);
 }
 
-/// A recording's end in milliseconds, which no cue may pass, as pktito-c
+/// A recording's end in milliseconds, which no cue may pass, as piquito-c
 /// rounds it
 fn media_end(t: &Transcript) -> i64 {
     (t.seconds() * 1000.0).round() as i64
@@ -374,14 +374,14 @@ fn asked(s: &mut String, o: &Opts, fast: bool) {
     );
 }
 
-/// pktito-c --json of one file (core/cli.c, json_doc), the document
-/// piquito/1 (libpktito's docs/API-1.0.md): the engine and the model that
+/// piquito-c --json of one file (core/cli.c, json_doc), the document
+/// piquito/1 (libpiquito's docs/API-1.0.md): the engine and the model that
 /// made it, with its file's digest; the file and its length; what was
 /// asked; the words' language; how fine the times are; the sentences, each
 /// with its words; the subtitles' cues, each with its lines; the marks,
 /// where the model likely failed; and the chunks the recording was cut
 /// into, each with its tokens. None if memory runs out.
-pub fn pktito_json(t: &Transcript) -> Option<String> {
+pub fn piquito_json(t: &Transcript) -> Option<String> {
     let m = t.model;
     let lang = t.language();
     let mut s = String::from("{\n  \"format\": \"piquito/1\",\n  \"engine\": {\"version\": ");
@@ -565,7 +565,7 @@ fn sub_time(s: &mut String, ms: i64, sep: char) {
     );
 }
 
-/// pktito-c --srt or --vtt: pk_captions' cues of every word. None if
+/// piquito-c --srt or --vtt: pk_captions' cues of every word. None if
 /// memory runs out.
 pub fn subtitles(t: &Transcript, vtt: bool) -> Option<String> {
     let words = t.cap_words();
@@ -646,7 +646,7 @@ fn round(x: f64, places: i32) -> f64 {
 
 /// OpenAI's verbose_json: segments (the sentences), words, or both, as
 /// timestamp_granularities asks. A segment's times are its first word's
-/// start and its last word's end, as pktito_json's are, and its tokens its
+/// start and its last word's end, as piquito_json's are, and its tokens its
 /// words'. The fields a model here has no counterpart for (Whisper's
 /// avg_logprob, compression_ratio, no_speech_prob, seek, temperature) are
 /// left out, not made up. None if memory runs out.
@@ -691,10 +691,10 @@ pub fn verbose_json(t: &Transcript, segments: bool, words: bool) -> Option<Value
 mod tests {
     use super::*;
 
-    /// time is pktito-c's sb_time: llround of the milliseconds, a half
+    /// time is piquito-c's sb_time: llround of the milliseconds, a half
     /// away from zero, and no zero left at the end
     #[test]
-    fn time_is_pktito_cs() {
+    fn time_is_piquito_cs() {
         let of = |x: f64| {
             let mut s = String::new();
             time(&mut s, x);
@@ -712,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn json_str_is_pktito_cs() {
+    fn json_str_is_piquito_cs() {
         let mut s = String::new();
         json_str(&mut s, "a\"b\\c\n\t\u{1}\u{7f}é…");
         assert_eq!(s, "\"a\\\"b\\\\c\\n\\t\\u0001\u{7f}é…\"");
@@ -721,7 +721,7 @@ mod tests {
     /// A piece that is whole characters is text; a byte of a kana's three
     /// (a Cohere model's 0xE3) is bytes, in hex
     #[test]
-    fn a_piece_is_text_or_bytes_as_pktito_c_writes_it() {
+    fn a_piece_is_text_or_bytes_as_piquito_c_writes_it() {
         let of = |p: &[u8]| {
             let mut s = String::new();
             piece(&mut s, p);

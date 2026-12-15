@@ -121,18 +121,18 @@ pub fn page(e: &Engine, http: &Http) -> String {
     let backend = backend.split(' ').next().unwrap_or_default(); // its name, "avx2 (x86-64 ...)"'s avx2
     let mut p = Page::default();
     p.family(
-        "pktito:server_info",
+        "piquito:server_info",
         "gauge",
-        "The server's version, libpktito's, and the backend and compiler of its kernels",
+        "The server's version, libpiquito's, and the backend and compiler of its kernels",
     );
-    let libpktito = ffi::version();
+    let libpiquito = ffi::version();
     let info = [
         ("version", env!("CARGO_PKG_VERSION")),
-        ("libpktito", &libpktito),
+        ("libpiquito", &libpiquito),
         ("backend", backend),
         ("compiler", &compiler),
     ];
-    p.sample("pktito:server_info", &info, 1);
+    p.sample("piquito:server_info", &info, 1);
     p.family(
         "process_start_time_seconds",
         "gauge",
@@ -146,79 +146,79 @@ pub fn page(e: &Engine, http: &Http) -> String {
             .map_or(0, |d| d.as_secs()),
     );
     p.family(
-        "pktito:threads",
+        "piquito:threads",
         "gauge",
         "Threads for transcription, the workers' together (-t)",
     );
     p.sample(
-        "pktito:threads",
+        "piquito:threads",
         &[],
         e.worker_threads.iter().sum::<usize>(),
     );
     p.family(
-        "pktito:workers",
+        "piquito:workers",
         "gauge",
         "Workers: idle, busy with a job, or failed (no transcriber to be had, or the thread gone)",
     );
     for (state, n) in [("idle", w.idle), ("busy", w.busy), ("failed", w.failed)] {
-        p.sample("pktito:workers", &[("state", state)], n);
+        p.sample("piquito:workers", &[("state", state)], n);
     }
     p.family(
-        "pktito:max_requests",
+        "piquito:max_requests",
         "gauge",
         "Requests taken at once (--max-requests); one more is a 503",
     );
-    p.sample("pktito:max_requests", &[], e.max_requests());
+    p.sample("piquito:max_requests", &[], e.max_requests());
     p.family(
-        "pktito:num_requests_running",
+        "piquito:num_requests_running",
         "gauge",
         "Requests being heard: decoded, cut into chunks, or their chunks heard",
     );
-    p.sample("pktito:num_requests_running", &[], s.running);
+    p.sample("piquito:num_requests_running", &[], s.running);
     p.family(
-        "pktito:num_requests_waiting",
+        "piquito:num_requests_waiting",
         "gauge",
         "Requests holding a slot and not yet begun: their uploads coming in, or in hand",
     );
-    p.sample("pktito:num_requests_waiting", &[], s.waiting);
+    p.sample("piquito:num_requests_waiting", &[], s.waiting);
     p.family(
-        "pktito:http_requests_total",
+        "piquito:http_requests_total",
         "counter",
         "Requests to the API (/v1) answered, by route and status",
     );
     for ((route, status), n) in http.answers() {
         p.sample(
-            "pktito:http_requests_total",
+            "piquito:http_requests_total",
             &[("route", &route), ("code", &status.to_string())],
             n,
         );
     }
     p.family(
-        "pktito:audio_seconds_total",
+        "piquito:audio_seconds_total",
         "counter",
         "Audio transcribed, in seconds, by model",
     );
     for (m, seconds) in e.models().iter().zip(&s.heard) {
         p.sample(
-            "pktito:audio_seconds_total",
+            "piquito:audio_seconds_total",
             &[("model_name", &m.name)],
             seconds,
         );
     }
     p.family(
-        "pktito:audio_pending_seconds",
+        "piquito:audio_pending_seconds",
         "gauge",
         "Audio decoded and not yet transcribed, in seconds: the work in hand",
     );
-    p.sample("pktito:audio_pending_seconds", &[], s.pending);
+    p.sample("piquito:audio_pending_seconds", &[], s.pending);
     p.family(
-        "pktito:e2e_request_latency_seconds",
+        "piquito:e2e_request_latency_seconds",
         "histogram",
         "A transcription's time, from its upload in hand to its last chunk heard, by model",
     );
     for (m, h) in e.models().iter().zip(&s.took) {
         p.histogram(
-            "pktito:e2e_request_latency_seconds",
+            "piquito:e2e_request_latency_seconds",
             ("model_name", &m.name),
             h,
         );

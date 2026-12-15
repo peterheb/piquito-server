@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench.py: AliceBench's twelve chapters through a running pktito-server,
+"""bench.py: AliceBench's twelve chapters through a running piquito-server,
 several times over with several requests at once, and how many seconds of
 audio it transcribed a second, all told.
 
@@ -11,8 +11,8 @@ Wonderland, 16 kHz mono FLAC, 2:58:51 in all, downloaded into DIR
 missing and checked by SHA-256. One short chapter is heard first, untimed,
 so that the model's pages are read before the clock starts. Then each
 chapter is sent once a pass, pass after pass with no wait between them,
---at-once requests in flight, as pktito_json; a chapter's answer must be the
-same bytes every pass. A key comes from --key or PKTITO_API_KEY.
+--at-once requests in flight, as piquito_json; a chapter's answer must be the
+same bytes every pass. A key comes from --key or PIQUITO_API_KEY.
 
 The figure is the server's on that machine as it stood: run it where the
 server runs, with nothing else busy, and say the server's -t and -w with it.
@@ -33,8 +33,8 @@ import urllib.error
 import urllib.request
 import uuid
 
-BASE = "https://models.pktito.net/alicebench/v1"
-# name and SHA-256, as pktito-app's scripts/alicebench.sh has them since the
+BASE = "https://models.piquito.net/alicebench/v1"
+# name and SHA-256, as the Piquito app's scripts/alicebench.sh has them since the
 # FLACs' 4,096-sample blocks (2026-10-25; the samples unchanged)
 CHAPTERS = [
     (
@@ -137,14 +137,14 @@ def message(answer):
 
 
 def post(url, path, key):
-    """The file as OpenAI's multipart form, response_format=pktito_json: the
+    """The file as OpenAI's multipart form, response_format=piquito_json: the
     status, the answer's bytes, and when it was sent and answered"""
     boundary = uuid.uuid4().hex
     with open(path, "rb") as f:
         audio = f.read()
     body = b"".join(
         [
-            f'--{boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\npktito_json\r\n'.encode(),
+            f'--{boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\npiquito_json\r\n'.encode(),
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{os.path.basename(path)}"\r\n'
             "Content-Type: audio/flac\r\n\r\n".encode(),
             audio,
@@ -172,7 +172,7 @@ def main():
     ap.add_argument("--passes", type=int, default=5)
     ap.add_argument("--at-once", type=int, default=4, help="requests in flight (4)")
     ap.add_argument("--dir", default=os.path.expanduser("~/.cache/alicebench-v1"))
-    ap.add_argument("--key", default=os.environ.get("PKTITO_API_KEY"))
+    ap.add_argument("--key", default=os.environ.get("PIQUITO_API_KEY"))
     ap.add_argument(
         "--save", metavar="DIR", help="each chapter's answer into DIR/NAME.json"
     )
@@ -186,7 +186,7 @@ def main():
         with urllib.request.urlopen(f"{url}/v1/models", timeout=10) as r:
             models = [m["id"] for m in json.load(r)["data"]]
     except (OSError, ValueError, KeyError) as e:
-        sys.exit(f"bench: no pktito-server at {url}: {e}")
+        sys.exit(f"bench: no piquito-server at {url}: {e}")
     print(
         f"server {url}, model {models[0]}; {len(paths)} chapters, "
         f"{sum(seconds.values()) / 3600:.2f} h of audio a pass, {a.passes} passes, {a.at_once} at once"

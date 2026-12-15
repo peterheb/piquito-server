@@ -1,4 +1,4 @@
-//! The engine with requests at once: each gets pktito-c's answer, its
+//! The engine with requests at once: each gets piquito-c's answer, its
 //! chunks heard on any worker in any order; a short one is not held up
 //! behind long ones; a request whose caller goes is dropped; what it
 //! cannot hear is said so; a slot is held from before the upload; a
@@ -7,15 +7,15 @@
 
 mod common;
 
-use pktito_server::engine::{
+use piquito_server::engine::{
     deal, Busy, Config, Engine, Event, Failure, Health, Task, Workers, IDLE,
 };
-use pktito_server::ffi::{Device, Model, Opts};
-use pktito_server::format::{self, Transcript};
+use piquito_server::ffi::{Device, Model, Opts};
+use piquito_server::format::{self, Transcript};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// A transcription's events to their end, as pktito-c --json would print
+/// A transcription's events to their end, as piquito-c --json would print
 /// them, and when the last came
 fn answer(m: &Model, fast: bool, o: &Opts, mut rx: UnboundedReceiver<Event>) -> (String, Instant) {
     let mut t = Transcript {
@@ -31,7 +31,7 @@ fn answer(m: &Model, fast: bool, o: &Opts, mut rx: UnboundedReceiver<Event>) -> 
         match rx.blocking_recv() {
             Some(Event::Planned { samples, .. }) => t.samples = samples,
             Some(Event::Chunk(c)) => t.chunks.push(format::heard(m, &c)),
-            Some(Event::Done) => return (format::pktito_json(&t).unwrap(), Instant::now()),
+            Some(Event::Done) => return (format::piquito_json(&t).unwrap(), Instant::now()),
             other => panic!("{other:?}"),
         }
     }
@@ -45,7 +45,7 @@ fn opts(m: &Model, max_chunk_s: f64) -> Opts {
 }
 
 #[test]
-fn requests_at_once_each_get_pktito_cs_answer() {
+fn requests_at_once_each_get_piquito_cs_answer() {
     let Some(m) = common::model("v2") else { return };
     // two minutes in chunks of 10 s at most: a dozen chunks or more a request
     // named as answer() names every recording, since the document names its file
