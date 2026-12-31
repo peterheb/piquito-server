@@ -575,7 +575,9 @@ impl Model {
                 id: owned(c.id),
                 takes_language: c.takes_language != 0,
                 styles: c.styles,
-                word_times: c.word_times != 0,
+                // 2 is times only with an aligner's model, which the server
+                // does not load
+                word_times: c.word_times == 1,
                 fast_mode: c.fast_mode != 0,
                 time_step_s: c.time_step_s,
                 max_chunk_s: c.max_chunk_s,
@@ -936,7 +938,7 @@ pub enum Device {
     /// The CPU alone: the same transcript on every machine
     #[default]
     Cpu,
-    /// A GPU through Vulkan, or nothing (--gpu)
+    /// A GPU, or nothing (--gpu)
     Gpu,
 }
 
@@ -958,7 +960,7 @@ impl Asr {
             return None;
         }
         // A transcriber starts in the library's auto mode, in which a build
-        // with Vulkan takes a GPU its probe finds faster: set before it
+        // with GPU support takes a GPU its probe finds faster: set before it
         // hears anything, since it opens its GPU at its first audio
         let mode = match device {
             Device::Cpu => GPU_OFF,

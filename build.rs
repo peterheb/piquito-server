@@ -40,6 +40,14 @@ fn main() {
     if os == "linux" {
         println!("cargo:rustc-link-lib=dl");
     }
+    // Metal, which libpiquito 1.2 and later build in by default on Apple
+    // silicon with macOS 26's SDK: build.opts, which make writes beside the
+    // archive, says whether this one has it
+    let opts = std::fs::read_to_string(format!("{dir}/build.opts")).unwrap_or_default();
+    if opts.split_whitespace().any(|o| o == "METAL=1") {
+        println!("cargo:rustc-link-lib=framework=Metal");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     // Apple silicon's neon-sme backend (M4 and later) calls compiler-rt's
     // SME routines, __arm_tpidr2_save among them, which clang links into a
     // program of its own and rustc's link (-nodefaultlibs) leaves out: the
@@ -50,6 +58,7 @@ fn main() {
         link_clang_runtime();
     }
     println!("cargo:rerun-if-changed={dir}/libpiquito.a");
+    println!("cargo:rerun-if-changed={dir}/build.opts");
     println!("cargo:rerun-if-changed={header}");
     println!("cargo:rerun-if-env-changed=PIQUITO_DIR");
     println!("cargo:rerun-if-env-changed=CC");

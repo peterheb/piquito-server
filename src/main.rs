@@ -27,8 +27,8 @@ usage: piquito-server -m FILE.pkf [options]   serve OpenAI's speech-to-text API
       --max-upload-mb MB  largest upload (256)
       --max-hours H       longest recording (4)
       --max-requests N    requests at once (16); more get 503
-      --gpu               every model's encoder on a GPU, through Vulkan (Linux),
-                          or the server does not start; without it, the CPU
+      --gpu               every model's encoder on a GPU, or the server
+                          does not start; without it, the CPU
       --fast              Parakeet on the CPU up to 7% faster; transcripts may
                           differ slightly (not with --gpu, nor a Cohere model)
       --ffmpeg PATH       ffmpeg 6.0 or later, for formats besides WAV and AIFF

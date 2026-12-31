@@ -4,7 +4,7 @@ piquito-server is a speech-to-text server that speaks OpenAI's transcription
 API (`POST /v1/audio/transcriptions`), so a program written for OpenAI's
 API can transcribe on your own machine instead. It runs the speech
 recognizers that Piquito runs, through libpiquito, on the CPU, with no
-network needed (`--gpu` uses a Vulkan GPU on Linux instead). Each answer
+network needed (`--gpu` uses a GPU instead). Each answer
 carries the transcript that libpiquito's command-line program, `piquito-c`,
 gives the same recording, and its JSON is piquito-c's byte for byte.
 
