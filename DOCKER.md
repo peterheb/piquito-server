@@ -5,8 +5,8 @@ The image holds only the server. The model stays on the host and is mounted read
 1. **Get the image.** GitHub's registry has it for x86-64 and 64-bit Arm, and Docker pulls the one for this machine. libpiquito picks its kernels by the CPU when the server starts, so it runs on any machine of its architecture. The `tag` gives it the name the steps below use.
 
    ```sh
-   docker pull ghcr.io/peterheb/piquito-server:1.0.0
-   docker tag ghcr.io/peterheb/piquito-server:1.0.0 piquito-server
+   docker pull ghcr.io/peterheb/piquito-server:1.2.0
+   docker tag ghcr.io/peterheb/piquito-server:1.2.0 piquito-server
    ```
 
    Or build it, on the architecture you will run on: put `libpiquito` and `piquito-server` side by side here, with the server's `Dockerfile` and `Dockerfile.dockerignore` in `piquito-server/`. The libpiquito needs to be 1.x (AGENT_NOTES.md, "Build"), and the build needs BuildKit, the default from Docker 23.
@@ -66,7 +66,7 @@ The image holds only the server. The model stays on the host and is mounted read
 5. **Check it.**
 
    ```sh
-   curl -fLO https://raw.githubusercontent.com/peterheb/libpiquito/v1.0.0/tests/data/test.wav
+   curl -fLO https://raw.githubusercontent.com/peterheb/libpiquito/v1.2.0/tests/data/test.wav
    curl -s 127.0.0.1:8000/health
    curl -s -H "Authorization: Bearer $(cut -d= -f2 piquito.env)" \
      -F file=@test.wav 127.0.0.1:8000/v1/audio/transcriptions

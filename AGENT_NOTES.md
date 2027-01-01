@@ -38,9 +38,12 @@ or moves fails the tests instead of corrupting what the server reads.
   compiler-rt's SME routines, `__arm_tpidr2_save` among them, which rustc's
   link leaves out. build.rs links `libclang_rt.osx.a` from the runtime
   folder of `$CC` (or `cc`), as the Piquito app's build.rs does.
-- **Linux:** libpiquito builds its Vulkan encoders (gpu/) by default and
-  opens the Vulkan loader with `dlopen`, so build.rs links `-ldl`.
-  `make VULKAN=0 libpiquito.a` leaves gpu/ out.
+- **Metal:** on Apple silicon with macOS 26's SDK, libpiquito 1.2 builds
+  its Metal encoders by default. build.rs links the Metal and Foundation
+  frameworks when the tree's build.opts says `METAL=1`.
+- **Linux:** libpiquito builds its CUDA and Vulkan encoders (gpu/) by
+  default and opens their libraries with `dlopen`, so build.rs links
+  `-ldl`. `make CUDA=0 VULKAN=0 libpiquito.a` leaves them out.
 - **Windows** is not supported: the WAV reader takes an upload through
   `fmemopen`, which Windows does not have.
 
@@ -63,7 +66,7 @@ lists them on models.piquito.net with their SHA-256s.
 | `--max-upload-mb MB` | largest upload (256)                                                                                                                                    |
 | `--max-hours H`      | longest recording (4)                                                                                                                                   |
 | `--max-requests N`   | most requests in progress (16); more get 503                                                                                                            |
-| `--gpu`              | every model's encoder on a GPU through Vulkan, or the server does not start ("Where it runs")                                                           |
+| `--gpu`              | every model's encoder on a GPU, or the server does not start ("Where it runs")                                                                          |
 | `--fast`             | libpiquito's fast mode, Parakeet's on the CPU: transcripts may differ slightly                                                                          |
 | `--ffmpeg PATH`      | ffmpeg 6.0 or later, for formats other than WAV and AIFF ("Audio")                                                                                      |
 | `--no-idle-release`  | hold the workers' buffers from the start and when idle ("When the server is idle")                                                                      |
@@ -120,8 +123,9 @@ true on a model without one (`context` on a Cohere model) is a 400.
 ### Where it runs
 
 Every transcriber runs its encoder on the CPU unless `--gpu` is given. A
-libpiquito transcriber starts in its auto mode, in which a build with Vulkan
-(the default on Linux) takes a GPU its probe finds faster. The CPU path is
+libpiquito transcriber starts in its auto mode, in which a build with CUDA
+or Vulkan (the default on Linux) or Metal (on Apple silicon) takes a GPU
+its probe finds faster. The CPU path is
 the reference, the same transcript to the byte on every machine, and a GPU
 gives one within about a word in a thousand of it (libpiquito's README, "The
 models"). A server's transcripts should not change with the hardware it
@@ -130,14 +134,14 @@ lands on, so it calls `pk_asr_set_gpu(a, 0)` on every transcriber.
 `--gpu` is the library's force mode (`pk_asr_set_gpu(a, 2)`), a GPU or
 nothing. Before it listens, the server opens every model's GPU encoder
 (`pk_asr_gpu_open`), and exits 1 with the library's reason if one does not
-open: on macOS, built without Vulkan; in a container without the GPU's
-Vulkan driver; or with `PIQUITO_GPU=0`, which overrides every mode. A worker
+open: in a build without GPU support; in a container without the GPU's
+driver; or with `PIQUITO_GPU=0`, which overrides every mode. A worker
 whose transcriber cannot open its GPU counts as failed in `/health`. When
 a GPU fails partway through a request, libpiquito drops it from that
 transcriber and the CPU encodes the rest; the server then lets the
 transcriber go, so that the next job makes one that opens the GPU again or
-leaves the worker failed. This path has been checked only on macOS, where
-`--gpu` exits 1.
+leaves the worker failed. This path has been checked only on macOS
+with libpiquito 1.0, which had no Metal, where `--gpu` exits 1.
 
 ## How requests share the threads
 
