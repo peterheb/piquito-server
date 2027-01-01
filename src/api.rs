@@ -500,6 +500,19 @@ async fn transcriptions(
     let i = pick(&app, &f.model, f.asked.language.as_deref())?;
     let m = app.engine.models()[i].clone();
     let o = opts_of(&m, &f.asked)?;
+    // Each of its words has its whole chunk's times, which would be written
+    // as if they were the word's: refused, as piquito-c refuses --srt and
+    // --vtt. A stream is text whatever the format
+    if !f.stream && !m.caps.word_times && matches!(format.as_str(), "srt" | "vtt" | "verbose_json")
+    {
+        return Err(ApiError::invalid(
+            "response_format",
+            format!(
+                "{} has no times for its words, which {format} needs: json, text or piquito_json",
+                m.name
+            ),
+        ));
+    }
     let t0 = Instant::now();
     let mut rx = slot.submit(i, file, Task::Transcribe(o.clone()));
     if f.stream {

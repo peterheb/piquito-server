@@ -40,11 +40,17 @@ fn main() {
     if os == "linux" {
         println!("cargo:rustc-link-lib=dl");
     }
-    // Metal, which libpiquito 1.2 and later build in by default on Apple
-    // silicon with macOS 26's SDK: build.opts, which make writes beside the
-    // archive, says whether this one has it
+    // Core ML, in an archive made with ANE=1, and Metal, which libpiquito
+    // 1.2 and later build in by default on Apple silicon with macOS 26's
+    // SDK: build.opts, which make writes beside the archive, says which
+    // this one has, as libpiquito's examples/rust reads it
     let opts = std::fs::read_to_string(format!("{dir}/build.opts")).unwrap_or_default();
-    if opts.split_whitespace().any(|o| o == "METAL=1") {
+    let with = |o| opts.split_whitespace().any(|x| x == o);
+    if with("ANE=1") {
+        println!("cargo:rustc-link-lib=framework=CoreML");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
+    if with("METAL=1") {
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
