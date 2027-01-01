@@ -612,6 +612,48 @@ async fn what_a_model_cannot_take_is_refused() {
     );
 }
 
+/// A model whose words have times only with an aligner, which the server
+/// does not load, is refused the formats that are times, and gives the
+/// others, a stream included; piquito_json says its times are no one's
+#[tokio::test]
+async fn formats_of_times_need_a_model_that_has_them() {
+    let path = common::libpiquito().join("tests/data/qwen-tiny.pkf");
+    let m = Arc::new(Model::load(&path).expect("libpiquito's tiny model loads"));
+    assert!(!m.caps.word_times);
+    let app = app(vec![m], false, None);
+    let wav = common::data("test.wav");
+    let asked = |format: &'static str, stream: &'static str| {
+        let (app, wav) = (app.clone(), wav.clone());
+        async move {
+            let fields: [(&str, &[u8]); 3] = [
+                ("file", &wav),
+                ("response_format", format.as_bytes()),
+                ("stream", stream.as_bytes()),
+            ];
+            post(&app, "/v1/audio/transcriptions", &fields, None).await
+        }
+    };
+    for format in ["srt", "vtt", "verbose_json"] {
+        let (status, _, body) = asked(format, "false").await;
+        let said = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{format}: {said}");
+        assert_eq!(json(&body)["error"]["param"], "response_format");
+    }
+    for (format, stream) in [
+        ("json", "false"),
+        ("text", "false"),
+        ("piquito_json", "false"),
+        ("srt", "true"),
+    ] {
+        let (status, _, body) = asked(format, stream).await;
+        let said = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::OK, "{format}: {said}");
+        if format == "piquito_json" {
+            assert!(json(&body)["times"]["from"].is_null(), "{said}");
+        }
+    }
+}
+
 /// A metrics page's samples, each line not a comment checked against the
 /// format: a name, its labels, a number
 fn samples(page: &str) -> Vec<(String, f64)> {

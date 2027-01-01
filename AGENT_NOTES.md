@@ -38,9 +38,10 @@ or moves fails the tests instead of corrupting what the server reads.
   compiler-rt's SME routines, `__arm_tpidr2_save` among them, which rustc's
   link leaves out. build.rs links `libclang_rt.osx.a` from the runtime
   folder of `$CC` (or `cc`), as the Piquito app's build.rs does.
-- **Metal:** on Apple silicon with macOS 26's SDK, libpiquito 1.2 builds
-  its Metal encoders by default. build.rs links the Metal and Foundation
-  frameworks when the tree's build.opts says `METAL=1`.
+- **Metal and Core ML:** on Apple silicon with macOS 26's SDK, libpiquito
+  1.2 builds its Metal encoders by default, and with `ANE=1` Core ML's.
+  build.rs links the frameworks that the tree's build.opts calls for. The
+  server has no option for the Neural Engine; it links a tree made with it.
 - **Linux:** libpiquito builds its CUDA and Vulkan encoders (gpu/) by
   default and opens their libraries with `dlopen`, so build.rs links
   `-ldl`. `make CUDA=0 VULKAN=0 libpiquito.a` leaves them out.
@@ -402,7 +403,9 @@ clean file pages (smaps), which the kernel can drop like page cache.
   `auto` is none. A model that does not write it is a 400; a Cohere model
   is told it ("The models").
 - `response_format`: `json` (the default), `text`, `srt`, `vtt`,
-  `verbose_json` or `piquito_json`.
+  `verbose_json` or `piquito_json`. `srt`, `vtt` and `verbose_json` are a
+  400 on a model whose words have no times of their own (one that needs an
+  aligner, which the server does not load).
 - `timestamp_granularities[]`: with `verbose_json`, `segment` (the
   default), `word`, or both.
 - `stream`: `true` sends server-sent events, OpenAI's
@@ -596,7 +599,8 @@ without checking. The tests hold:
   whose words are control characters and pieces of characters, against
   tests/data/test.tiny-cohere.json; a stereo 22.05 kHz WAV; `srt`, `vtt`,
   the VAD, OpenAI's formats and the stream against piquito-c; the errors,
-  the key and the models, and what a model cannot take; the monitoring
+  the key and the models, what a model cannot take, and the formats of
+  times on a model without them; the monitoring
   endpoints; and ffmpeg's formats, a damaged M4A and a recording too long
   (with an ffmpeg of 6.0 or later, `PIQUITO_FFMPEG` or on PATH).
 - **tests/engine.rs:** requests at once, each against piquito-c; a short
